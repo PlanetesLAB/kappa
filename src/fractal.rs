@@ -21,13 +21,13 @@ use anyhow::anyhow;
 use ndarray::s;
 use num_complex::{Complex, Complex64};
 use planetes_ext::quadrature::gauss_legendre;
+use planetes_ext::special::legendre;
 use planetes_ext::types::{CMatrix, CTensor, CVector, RMatrix, RVector};
 use statrs::function::gamma::gamma;
 
 use crate::geofractal::get_geometric_cross_section_tazaki;
 use crate::geofractal::{AFactor, IntegrationMethod};
 use crate::utils::bessel;
-use crate::utils::legendre;
 use crate::utils::linalg;
 use crate::utils::special;
 

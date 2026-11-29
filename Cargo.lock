@@ -318,8 +318,8 @@ checksum = "384b8ab6d37215f3c5301a95a4accb5d64aa607f1fcb26a11b5303878451b4fe"
 
 [[package]]
 name = "planetes-ext"
-version = "1.10.1"
-source = "git+https://github.com/PlanetesLAB/planetes-ext?tag=v1.10.1#5d5157bd0ca770746f96ad06cdb124dfdebec4fd"
+version = "1.11.0"
+source = "git+https://github.com/PlanetesLAB/planetes-ext?tag=v1.11.0#a7a15901d93dcdf63f589fe87dec833f2454dc26"
 dependencies = [
  "codata",
  "jiff",
