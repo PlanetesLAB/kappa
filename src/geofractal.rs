@@ -14,9 +14,9 @@ use std::f64::consts::PI;
 use anyhow::Result;
 use anyhow::anyhow;
 use planetes_ext::types::RVector;
+use statrs::function::gamma::{gamma, gamma_ur};
 
 use crate::fractal::FractalCutoff;
-use crate::utils::gamma::{gamma, gamma_ur};
 
 /// Quadrature strategy for the radial ($x$) and angular ($u$) integrals in the
 /// mean monomer overlapping efficiency $\sigma$.

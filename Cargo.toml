@@ -16,6 +16,7 @@ planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.
     "complex",
 ] }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
+statrs = { version = "0.19.1", default-features = false }
 
 [features]
 default = ["cli"]
