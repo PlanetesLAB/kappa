@@ -2,6 +2,7 @@
 name = "kappa"
 version = "1.1.0"
 edition = "2024"
+documentation = "https://docs.planeteslab.org/kappa/"
 
 [dependencies]
 anyhow = "1.0.105"

@@ -21,7 +21,7 @@
 //! executable (feature-gated under `cli`).
 //!
 //! For theoretical background, see the
-//! [PlanetesLAB documentation](https://books.planeteslab.org/kappa/).
+//! [kappa book](https://books.planeteslab.org/kappa/).
 //!
 //! # Scattering Theories
 //!
