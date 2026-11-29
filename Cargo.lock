@@ -326,6 +326,7 @@ dependencies = [
  "ndarray",
  "num-complex",
  "num-traits",
+ "statrs",
 ]
 
 [[package]]

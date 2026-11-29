@@ -21,6 +21,7 @@ use anyhow::anyhow;
 use ndarray::s;
 use num_complex::{Complex, Complex64};
 use planetes_ext::quadrature::gauss_legendre;
+use planetes_ext::special::hypergeometric::confluent_hypergeometric;
 use planetes_ext::special::legendre;
 use planetes_ext::types::{CMatrix, CTensor, CVector, RMatrix, RVector};
 use statrs::function::gamma::gamma;
@@ -29,7 +30,6 @@ use crate::geofractal::get_geometric_cross_section_tazaki;
 use crate::geofractal::{AFactor, IntegrationMethod};
 use crate::utils::bessel;
 use crate::utils::linalg;
-use crate::utils::special;
 
 /// Input parameters for light scattering by a randomly oriented fractal dust
 /// aggregate.
@@ -305,7 +305,7 @@ pub fn mean_scattering(fracc: &FractalConfig) -> Result<FractalResult> {
                     let bb = 1.5;
                     let xx = -q * q * gyration_radius * gyration_radius / fracc.fractal_dim;
                     if q * gyration_radius < q_r_g_critical {
-                        special::confluent_hypergeometric(al, bb, xx)
+                        confluent_hypergeometric(al, bb, xx)
                     } else {
                         let cc = PI.sqrt() * fracc.fractal_dim.powf(0.5 * fracc.fractal_dim)
                             / (2.0 * gamma(0.5 * (3.0 - fracc.fractal_dim)));

@@ -128,8 +128,8 @@
 //! - [`components`]: Built-in optical constant tables and key lookup.
 //! - [`io`]: Readers for `.lnk` optical constants, size distributions, and
 //!   wavelength grids.
-//! - [`utils`]: Special functions (spherical Bessel, confluent
-//!   hypergeometric), complex LU linear solver, and log-log regridding.
+//! - [`utils`]: Spherical Bessel quadrature, complex LU linear solver, and
+//!   log-log regridding.
 //!
 //! # Built-in Materials
 //!

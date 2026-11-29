@@ -7,8 +7,7 @@
 //! - [`bessel`]: Spherical Bessel and Hankel quadrature for the mean-field
 //!   structure integral $S_{p}(k R_{g})$.
 //! - [`linalg`]: Direct complex LU linear solver on $\mathbb{C}^{n \times n}$.
-//! - [`special`]: Two-point correlation cutoffs and Kummer's confluent
-//!   hypergeometric function $M(a, b, x)$.
+//! - [`special`]: Two-point correlation cutoffs.
 //! - [`regrid_lnk_data`]: Log-log interpolation and extrapolation of tabulated
 //!   optical constants $(n, k)$.
 
@@ -497,8 +496,6 @@ pub mod linalg {
 pub mod special {
     //! Special functions for fractal aggregate scattering.
 
-    use std::f64::consts::PI;
-
     use statrs::function::gamma::gamma;
 
     use crate::fractal::FractalConfig;
@@ -535,119 +532,6 @@ pub mod special {
                 (c * df) * (-c * (u / x).powf(df)).exp()
             }
         }
-    }
-
-    /// Evaluates Kummer's confluent hypergeometric function
-    /// $$M(a, b, x) = {}\_{1}F\_{1}(a; b; x) = \sum_{n=0}^{\infty} \frac{(a)\_{n}}{(b)\_{n}} \frac{x^{n}}{n!}$$
-    /// for real parameters `a`, `b`, and argument `x` (Zhang & Jin 1996,
-    /// *Computation of Special Functions*, Ch. 13).
-    ///
-    /// Handles exact degenerate and polynomial cases directly (returning
-    /// $10^{300}$ at poles $b \in \lbrace 0, -1, -2, \dots \rbrace$), applies Kummer's
-    /// transformation $M(a, b, -x) = e^{-x} M(b - a, b, x)$ for $x < 0$,
-    /// switches between the ascending power series ($x \le 30 + |b|$ or
-    /// $a < 0$) and the large-$x$ asymptotic expansion, and uses upward
-    /// recurrence in $a$ when $a \ge 2$.
-    #[must_use]
-    pub fn confluent_hypergeometric(mut a: f64, b: f64, mut x: f64) -> f64 {
-        let mut a0 = a;
-        let x0 = x;
-        let mut y0 = 0.0;
-        let mut y1 = 0.0;
-        let mut hg = 0.0;
-        if b == 0.0 || (b < 0.0 && (b - b.trunc()).abs() < f64::EPSILON) {
-            hg = 1e300;
-        } else if a == 0.0 || x == 0.0 {
-            hg = 1.0;
-        } else if (a - -1.0).abs() < f64::EPSILON {
-            hg = 1.0 - x / b;
-        } else if (a - b).abs() < f64::EPSILON {
-            hg = x.exp();
-        } else if ((a - b) - 1.0).abs() < f64::EPSILON {
-            hg = (1.0 + x / b) * x.exp();
-        } else if (a - 1.0).abs() < f64::EPSILON && (b - 2.0).abs() < f64::EPSILON {
-            hg = (x.exp() - 1.0) / x;
-        } else if a < 0.0 && (a - a.trunc()).abs() < f64::EPSILON {
-            let m = (-a.trunc()) as i32;
-            let mut r = 1.0;
-            hg = 1.0;
-            for k in 1..=m {
-                let kf = f64::from(k);
-                r *= (a + kf - 1.0) / kf / (b + kf - 1.0) * x;
-                hg += r;
-            }
-        }
-        if hg != 0.0 {
-            return hg;
-        }
-
-        if x < 0.0 {
-            a = b - a;
-            a0 = a;
-            x = x.abs();
-        }
-
-        let nl = i32::from(a >= 2.0);
-        let la = if a >= 2.0 { a as usize } else { 0 };
-        let laf = la as f64;
-        if a >= 2.0 {
-            a = a - laf - 1.0;
-        }
-
-        for n in 0..=nl {
-            if a0 >= 2.0 {
-                a += 1.0;
-            }
-            if x <= 30.0 + b.abs() || a < 0.0 {
-                hg = 1.0;
-                let mut rg = 1.0;
-                for j in 1..=500 {
-                    let jf = f64::from(j);
-                    rg *= (a + jf - 1.0) / (jf * (b + jf - 1.0)) * x;
-                    hg += rg;
-                    if (rg / hg).abs() < 1e-15 {
-                        break;
-                    }
-                }
-            } else {
-                let ta = gamma(a);
-                let tb = gamma(b);
-                let xg = b - a;
-                let tba = gamma(xg);
-                let mut sum1 = 1.0;
-                let mut sum2 = 1.0;
-                let mut r1 = 1.0;
-                let mut r2 = 1.0;
-                for i in 1..=8 {
-                    let ir = f64::from(i);
-                    r1 = -r1 * (a + ir - 1.0) * (a - b + ir) / (x * ir);
-                    r2 = -r2 * (b - a + ir - 1.0) * (a - ir) / (x * ir);
-                    sum1 += r1;
-                    sum2 += r2;
-                }
-                let hg1 = tb / tba * x.powf(-a) * (PI * a).cos() * sum1;
-                let hg2 = tb / ta * x.exp() * x.powf(a - b) * sum2;
-                hg = hg1 + hg2;
-            }
-            if n == 0 {
-                y0 = hg;
-            } else if n == 1 {
-                y1 = hg;
-            }
-        }
-        if a0 >= 2.0 {
-            for _ in 1..la {
-                hg = ((2.0 * a - b + x) * y1 + (b - a) * y0) / a;
-                y0 = y1;
-                y1 = hg;
-                a += 1.0;
-            }
-        }
-        if x0 < 0.0 {
-            hg *= x0.exp();
-        }
-
-        hg
     }
 }
 
@@ -772,50 +656,13 @@ mod tests {
     use approx::assert_relative_eq;
     use ndarray::{Array1, Array2};
     use num_complex::Complex64;
+    use planetes_ext::special::hypergeometric::confluent_hypergeometric;
 
     use crate::fractal::FractalConfig;
     use crate::fractal::{FractalCutoff, FractalGeometry};
 
     use super::bessel;
     use super::linalg;
-    use super::special;
-
-    #[test]
-    fn confluent_hypergeometric_identities() {
-        // M(1, 2, x) = (e^x - 1) / x
-        let x: f64 = 1.7;
-        assert_relative_eq!(
-            special::confluent_hypergeometric(1.0, 2.0, x),
-            (x.exp() - 1.0) / x,
-            epsilon = 1e-13
-        );
-        // Negative integer a = -2 polynomial: 1 - 2x/b + x^2/(b(b+1))
-        let b = 1.5;
-        let expected_poly = 1.0 - 2.0 * x / b + x * x / (b * (b + 1.0));
-        assert_relative_eq!(
-            special::confluent_hypergeometric(-2.0, b, x),
-            expected_poly,
-            epsilon = 1e-13
-        );
-        // Kummer transformation: M(a, b, -x) = e^{-x} M(b - a, b, x)
-        let lhs = special::confluent_hypergeometric(0.95, 1.5, -2.5);
-        let rhs = (-2.5_f64).exp() * special::confluent_hypergeometric(0.55, 1.5, 2.5);
-        assert_relative_eq!(lhs, rhs, max_relative = 1e-12);
-        // a >= 2 upward recurrence: M(2.5, 1.5, x) = (1 + 2x/3) e^x
-        assert_relative_eq!(
-            special::confluent_hypergeometric(2.5, 1.5, 1.2),
-            (1.0 + 2.0 * 1.2 / 3.0) * 1.2_f64.exp(),
-            max_relative = 1e-12
-        );
-        // Large argument asymptotic branch: M(0.5, 1.5, -z^2) ~ sqrt(pi)/(2 z)
-        let z: f64 = 8.0;
-        let asymp = PI.sqrt() / (2.0 * z);
-        assert_relative_eq!(
-            special::confluent_hypergeometric(0.5, 1.5, -z * z),
-            asymp,
-            max_relative = 1e-6
-        );
-    }
 
     #[test]
     fn complex_linear_solver_with_leading_zero_rhs() {
@@ -859,8 +706,8 @@ mod tests {
             ..Default::default()
         };
         let sp = bessel::int_sph_bessel(&cfg, x_g, 0).unwrap();
-        let analytic_im = -(2.0 * PI).sqrt() / (4.0 * x_g)
-            * special::confluent_hypergeometric(0.5, 1.5, -2.0 * x_g * x_g);
+        let analytic_im =
+            -(2.0 * PI).sqrt() / (4.0 * x_g) * confluent_hypergeometric(0.5, 1.5, -2.0 * x_g * x_g);
         assert_relative_eq!(sp.im, analytic_im, max_relative = 1e-3);
 
         // Also check FractalDimension and Exponential cutoffs satisfy unitary check
