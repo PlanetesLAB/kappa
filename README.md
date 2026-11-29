@@ -73,7 +73,7 @@ kappa = { git = "https://github.com/PlanetesLAB/kappa", tag = "v1.0.0", default-
 
 Detailed API documentation generated from the Rust source:
 
-[![API Docs](https://img.shields.io/badge/docs-kappa-informational?style=for-the-badge&labelColor=20232a&color=4e7ca1)](https://planeteslab.github.io/documentation/kappa/)
+[![API Docs](https://img.shields.io/badge/docs-kappa-informational?style=for-the-badge&labelColor=20232a&color=4e7ca1)](https://docs.planeteslab.org/kappa/)
 
 ---
 
@@ -81,4 +81,4 @@ Detailed API documentation generated from the Rust source:
 
 A primer on dust opacities in the interstellar medium written with mdBook, covering the theoretical background and implementation details of `kappa`:
 
-[![Primer](https://img.shields.io/badge/book-mdBook-informational?style=for-the-badge&labelColor=20232a&color=4e7ca1)](https://planeteslab.github.io/tools/software/kappa/)
+[![Primer](https://img.shields.io/badge/book-mdBook-informational?style=for-the-badge&labelColor=20232a&color=4e7ca1)](https://books.planeteslab.org/kappa/)

@@ -7,7 +7,7 @@
 #![allow(clippy::doc_markdown)]
 #![allow(clippy::cast_possible_wrap)]
 #![doc(
-    html_logo_url = "https://raw.githubusercontent.com/PlanetesLAB/documentation/refs/heads/main/logo.jpg"
+    html_logo_url = "https://raw.githubusercontent.com/PlanetesLAB/release-workflows/refs/heads/main/rustdoc-logo.jpg"
 )]
 
 //! Dust opacity and Mueller scattering matrix calculator for astrophysics.
@@ -21,7 +21,7 @@
 //! executable (feature-gated under `cli`).
 //!
 //! For theoretical background, see the
-//! [PlanetesLAB documentation](https://planeteslab.github.io/tools/software/kappa/).
+//! [PlanetesLAB documentation](https://books.planeteslab.org/kappa/).
 //!
 //! # Scattering Theories
 //!

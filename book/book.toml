@@ -1,0 +1,11 @@
+[book]
+title = "kappa"
+language = "en"
+
+[build]
+build-dir = "../target/book"
+
+[output.html]
+site-url = "/kappa/"
+
+[preprocessor.katex]

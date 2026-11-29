@@ -1,4 +1,4 @@
-name: API docs
+name: Documentation
 
 on:
   push:
@@ -9,72 +9,18 @@ permissions:
   contents: read
 
 concurrency:
-  group: api-docs-${{ github.ref }}
+  group: docs-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  build:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-
-      - name: Build rustdoc
-        env:
-          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-          DEPS_TOKEN: ${{ secrets.DEPS_TOKEN }}
-          RUSTDOCFLAGS: --html-in-header .github/rustdoc-header.html
-        run: |
-          if [ -n "$DEPS_TOKEN" ]; then
-            export GIT_CONFIG_COUNT=1
-            export GIT_CONFIG_KEY_0="url.https://x-access-token:${DEPS_TOKEN}@github.com/PlanetesLAB/.insteadOf"
-            export GIT_CONFIG_VALUE_0="https://github.com/PlanetesLAB/"
-          fi
-          cargo +stable doc --locked --no-deps --document-private-items --lib
-          python3 - <<'PY'
-          import re
-          from pathlib import Path
-          from urllib.parse import urljoin, urlsplit
-
-          docs = Path("target/doc")
-          landing = (docs / "kappa/index.html").read_text(encoding="utf-8")
-
-          def rebase(match):
-              attribute, url = match.groups()
-              if url and not url.startswith(("#", "?", "/")) and not urlsplit(url).scheme:
-                  url = urljoin("/kappa/", url).removeprefix("/") or "./"
-              return f'{attribute}{url}"'
-
-          landing = re.sub(
-              r'(\b(?:href|src|data-(?:static-)?root-path)=")([^"]*)"',
-              rebase,
-              landing,
-          )
-          (docs / "index.html").write_text(landing, encoding="utf-8")
-          PY
-          printf '%s\n' '/kappa/kappa/ /kappa/ 301' > target/doc/_redirects
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: kappa-api-docs
-          path: target/doc
-          if-no-files-found: error
-
-      - name: Deploy the preview
-        id: deploy
-        if: ${{ github.ref == 'refs/heads/main' && vars.CLOUDFLARE_ACCOUNT_ID != '' }}
-        uses: cloudflare/wrangler-action@v4
-        with:
-          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          accountId: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
-          wranglerVersion: "4.148.0"
-          command: deploy --config .github/wrangler-api-docs.toml
-
-      - name: Check the preview landing page
-        if: steps.deploy.outcome == 'success'
-        env:
-          PREVIEW_URL: ${{ steps.deploy.outputs.deployment-url }}
-        run: |
-          test -n "$PREVIEW_URL"
-          curl --fail --silent --show-error --retry 5 "${PREVIEW_URL%/}/kappa/" | grep -F 'name="rustdoc-vars"' > /dev/null
+  docs:
+    uses: PlanetesLAB/release-workflows/.github/workflows/api-docs.yml@main
+    with:
+      package: kappa
+      path: kappa
+      worker: kappa-api-docs-preview
+      book-dir: book
+      cloudflare-account-id: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+    secrets:
+      DEPS_TOKEN: ${{ secrets.DEPS_TOKEN }}
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
