@@ -32,13 +32,28 @@ jobs:
             export GIT_CONFIG_VALUE_0="https://github.com/PlanetesLAB/"
           fi
           cargo +stable doc --locked --no-deps --document-private-items --lib
-          cat > target/doc/index.html <<'EOF'
-          <!doctype html>
-          <meta charset="utf-8">
-          <meta http-equiv="refresh" content="0; url=./kappa/">
-          <title>Kappa API documentation</title>
-          <a href="./kappa/">Kappa API documentation</a>
-          EOF
+          python3 - <<'PY'
+          import re
+          from pathlib import Path
+          from urllib.parse import urljoin, urlsplit
+
+          docs = Path("target/doc")
+          landing = (docs / "kappa/index.html").read_text(encoding="utf-8")
+
+          def rebase(match):
+              attribute, url = match.groups()
+              if url and not url.startswith(("#", "?", "/")) and not urlsplit(url).scheme:
+                  url = urljoin("/kappa/", url).removeprefix("/") or "./"
+              return f'{attribute}{url}"'
+
+          landing = re.sub(
+              r'(\b(?:href|src|data-(?:static-)?root-path)=")([^"]*)"',
+              rebase,
+              landing,
+          )
+          (docs / "index.html").write_text(landing, encoding="utf-8")
+          PY
+          printf '%s\n' '/kappa/kappa/ /kappa/ 301' > target/doc/_redirects
 
       - uses: actions/upload-artifact@v4
         with:
@@ -62,5 +77,4 @@ jobs:
           PREVIEW_URL: ${{ steps.deploy.outputs.deployment-url }}
         run: |
           test -n "$PREVIEW_URL"
-          curl --fail --silent --show-error --location --retry 5 "${PREVIEW_URL%/}/kappa/" -o /dev/null
-          curl --fail --silent --show-error --location --retry 5 "${PREVIEW_URL%/}/kappa/kappa/" -o /dev/null
+          curl --fail --silent --show-error --retry 5 "${PREVIEW_URL%/}/kappa/" | grep -F 'name="rustdoc-vars"' > /dev/null
