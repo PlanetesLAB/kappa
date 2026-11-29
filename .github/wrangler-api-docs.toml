@@ -1,0 +1,7 @@
+name = "kappa-api-docs-preview"
+compatibility_date = "2026-11-29"
+workers_dev = true
+
+[assets]
+directory = "../target/doc"
+base_path = "/kappa"
