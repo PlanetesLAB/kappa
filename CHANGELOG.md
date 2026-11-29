@@ -2,6 +2,19 @@
 
 All notable changes to `kappa` are documented in this file.
 
+## [1.2.0] - 2026-11-29
+
+### Changed
+
+- **Gamma functions from `statrs` (`utils`):** Replaced the hand-rolled Lanczos gamma, incomplete gamma, and digamma functions (adapted from `statrs`) with `statrs` `0.19.1` itself, and removed `utils::gamma`, `utils::constants`, and `utils::special::almost_eq`. Opacities are byte-identical.
+- **Special functions from `planetes-ext` (`utils`):** Moved the Legendre functions (`lpn`, `lpmns`) and Kummer's confluent hypergeometric function $M(a, b, x)$ to `planetes-ext` `v1.11.0` (`special::legendre`, `special::hypergeometric` with the `special` feature), and removed `utils::legendre` and `utils::special::confluent_hypergeometric`. Opacities are byte-identical.
+- Moved `approx` to `[dev-dependencies]`.
+
+### Documentation
+
+- Added an mdBook and a docs CI workflow publishing the API docs at <https://docs.planeteslab.org/kappa/>, and set the crate `documentation` URL.
+- Removed the old Python benchmark scripts.
+
 ## [1.1.0] - 2026-11-26
 
 ### Changed
