@@ -2,6 +2,16 @@
 
 All notable changes to `kappa` are documented in this file.
 
+## [1.4.0] - 2026-12-01
+
+### Added
+
+- **Radius bounds (`opac`):** `SizeDistribution::a_min()` and `a_max()` return the smallest and largest grain radius $a_{\min}$, $a_{\max}$ in $\mu\mathrm{m}$ for every distribution (bounds ordered; `Monodisperse` gives its radius, `Tabulated` the extremes of its radii).
+
+### Changed
+
+- `SizeDistribution::bounds_and_count()` is private again; use `a_min()` and `a_max()`.
+
 ## [1.3.0] - 2026-12-01
 
 ### Added
