@@ -318,10 +318,11 @@ impl Default for SizeDistribution {
 }
 
 impl SizeDistribution {
-    /// Returns `(a_min, a_max, n_bins)` for this distribution, ordering bounds
-    /// ascending and applying the default 15-bins-per-decade heuristic when
-    /// `bins` is `None`.
-    fn bounds_and_count(&self) -> (f64, f64, usize) {
+    /// Returns `(a_min, a_max, n_bins)` for this distribution, radii in
+    /// $\mu\mathrm{m}$, ordering bounds ascending and applying the default
+    /// 15-bins-per-decade heuristic when `bins` is `None`.
+    #[must_use]
+    pub fn bounds_and_count(&self) -> (f64, f64, usize) {
         match self {
             Self::PowerLaw { min, max, bins, .. }
             | Self::LogNormal { min, max, bins, .. }
