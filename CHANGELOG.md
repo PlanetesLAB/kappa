@@ -2,6 +2,12 @@
 
 All notable changes to `kappa` are documented in this file.
 
+## [1.3.0] - 2026-12-01
+
+### Added
+
+- **Size-distribution bounds (`opac`):** `SizeDistribution::bounds_and_count()` is now public. It returns $(a_{\min}, a_{\max}, n_\mathrm{bins})$ in $\mu\mathrm{m}$ for every distribution, so callers such as scorpia can read $a_{\max}$ without matching the variants.
+
 ## [1.2.0] - 2026-11-29
 
 ### Changed
