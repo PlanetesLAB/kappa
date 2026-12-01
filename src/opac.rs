@@ -318,11 +318,22 @@ impl Default for SizeDistribution {
 }
 
 impl SizeDistribution {
+    /// The smallest grain radius $a_{\min}$ of this distribution ($\mu\mathrm{m}$).
+    #[must_use]
+    pub fn a_min(&self) -> f64 {
+        self.bounds_and_count().0
+    }
+
+    /// The largest grain radius $a_{\max}$ of this distribution ($\mu\mathrm{m}$).
+    #[must_use]
+    pub fn a_max(&self) -> f64 {
+        self.bounds_and_count().1
+    }
+
     /// Returns `(a_min, a_max, n_bins)` for this distribution, radii in
     /// $\mu\mathrm{m}$, ordering bounds ascending and applying the default
     /// 15-bins-per-decade heuristic when `bins` is `None`.
-    #[must_use]
-    pub fn bounds_and_count(&self) -> (f64, f64, usize) {
+    fn bounds_and_count(&self) -> (f64, f64, usize) {
         match self {
             Self::PowerLaw { min, max, bins, .. }
             | Self::LogNormal { min, max, bins, .. }
@@ -2809,6 +2820,25 @@ mod tests {
             .unwrap()
             .as_nanos();
         PathBuf::from(format!("/tmp/kappa_opac_test_{label}_{nanos}"))
+    }
+
+    #[test]
+    fn size_distribution_radius_bounds() {
+        let swapped = SizeDistribution::PowerLaw {
+            min: 10.0,
+            max: 0.1,
+            slope: 3.5,
+            bins: None,
+        };
+        assert_eq!((swapped.a_min(), swapped.a_max()), (0.1, 10.0));
+        let single = SizeDistribution::Monodisperse { radius: 2.0 };
+        assert_eq!((single.a_min(), single.a_max()), (2.0, 2.0));
+        let table = SizeDistribution::Tabulated {
+            radii: vec![3.0, 0.5, 7.0],
+            weights: vec![1.0, 1.0, 1.0],
+            source: None,
+        };
+        assert_eq!((table.a_min(), table.a_max()), (0.5, 7.0));
     }
 
     #[test]
