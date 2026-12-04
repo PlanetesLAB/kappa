@@ -2,6 +2,17 @@
 
 All notable changes to `kappa` are documented in this file.
 
+## [1.5.0] - 2026-12-04
+
+### Added
+
+- **Progress label (`opac`):** `KappaConfig::progress_label` is shown after `kappa:` in the progress lines, e.g. `kappa: component 2/2: 30/300 wavelengths (10%), eta 26m 02s`, so that callers computing several dust components can tell their lines apart. Defaults to none.
+
+### Changed
+
+- **Progress lines (`opac`):** The loops over wavelengths and sizes print a line at every 10% and at the end, with `Progress::every_percent` from `planetes-ext`, instead of a heartbeat every 60 s. Opacities are byte-identical.
+- Update `planetes-ext` to `v1.13.0`.
+
 ## [1.4.0] - 2026-12-01
 
 ### Added
