@@ -653,6 +653,8 @@ pub struct KappaConfig {
     pub label: String,
     /// If `true`, suppress progress bars and non-fatal warnings on `stderr`.
     pub quiet: bool,
+    /// Shown after `kappa:` in progress lines, e.g. `component 2/2` (default none).
+    pub progress_label: Option<String>,
 }
 
 impl Default for KappaConfig {
@@ -675,6 +677,7 @@ impl Default for KappaConfig {
             outdir: PathBuf::from("output"),
             label: String::from("kappa_opacity"),
             quiet: false,
+            progress_label: None,
         }
     }
 }
@@ -1293,6 +1296,15 @@ impl PreparedModel {
         &self.config
     }
 
+    /// A progress reporter over `total` items of `unit`, printing every 10%.
+    fn progress(&self, unit: &'static str, total: usize) -> Progress {
+        let label = match &self.config.progress_label {
+            Some(label) => format!("kappa: {label}"),
+            None => String::from("kappa"),
+        };
+        Progress::new(label, unit, total).every_percent(10)
+    }
+
     /// Wavelength grid in $\mu\mathrm{m}$.
     #[must_use]
     pub fn wavelengths(&self) -> &RVector {
@@ -1369,7 +1381,7 @@ impl PreparedModel {
                 return Ok(());
             }
 
-            let progress = Progress::new("kappa", "sizes", self.na);
+            let progress = self.progress("sizes", self.na);
             (0..self.na).into_par_iter().try_for_each(|ia| {
                 let asplit = self.amin * afact.powf(ia as f64 + 0.5);
                 let aminsplit = asplit * afsub.powi(-half);
@@ -1587,7 +1599,7 @@ impl PreparedModel {
                 .map(|ilam| self.over_wavelengths(ilam, &kps))
                 .collect()
         } else {
-            let progress = Progress::new("kappa", "wavelengths", nlam);
+            let progress = self.progress("wavelengths", nlam);
             (0..nlam)
                 .into_par_iter()
                 .map(|ilam| {
