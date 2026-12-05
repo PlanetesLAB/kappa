@@ -8,8 +8,8 @@
 //!
 //! Refractive indices follow the $e^{-i \omega t}$ harmonic time convention
 //! ($m = n + i k$ with $k \ge 0$), and the off-diagonal circular-polarization
-//! element $S_{34} = \operatorname{Im}(S_{1} S_{2}^{*})$ matches the
-//! [Hovenier et al. (2004)](https://ui.adsabs.harvard.edu/abs/2004ASSL..318.....H/abstract)
+//! element $S_{34} = \operatorname{Im}(S_{2} S_{1}^{*})$ follows the
+//! [Bohren & Huffman (1983)](https://ui.adsabs.harvard.edu/abs/1983asls.book.....B/abstract)
 //! sign convention.
 
 use std::f64::consts::PI;
@@ -117,9 +117,9 @@ pub struct FractalResult {
     /// $2 N_{\theta} - 1$).
     pub angles: RVector,
     /// Unnormalized Mueller matrix elements $[S_{11}, S_{12}, S_{33}, S_{34}]$
-    /// of shape `(2 * n_angles - 1, 4)`; normalized
+    /// of shape `(2 * n_angles - 1, 4)`; the elements normalized as in
     /// [Hovenier et al. (2004)](https://ui.adsabs.harvard.edu/abs/2004ASSL..318.....H/abstract)
-    /// elements are $F_{ij} = \frac{4\pi}{k^{2} C_{\mathrm{sca}}} S_{ij}$.
+    /// are $F_{ij} = \frac{4\pi}{k^{2} C_{\mathrm{sca}}} S_{ij}$.
     pub scattering_matrix: RMatrix,
     /// Phase function $P(\theta) = S_{11}(\theta) / (k^{2} C_{\mathrm{sca}})$
     /// normalized so that
@@ -290,8 +290,8 @@ pub fn mean_scattering(fracc: &FractalConfig) -> Result<FractalResult> {
         let s11 = f64::midpoint(s2[j].norm_sqr(), s1[j].norm_sqr());
         let s12 = 0.5 * (s2[j].norm_sqr() - s1[j].norm_sqr());
         let s33 = (s1[j] * s2[j].conj()).re;
-        // Hovenier (2004) sign convention: Im(S1 S2^*) = -Im(S2 S1^*) for e^{-i\omega t}.
-        let s34 = (s1[j] * s2[j].conj()).im;
+        // Bohren & Huffman (1983) sign convention: S34 = Im(S2 S1^*).
+        let s34 = (s2[j] * s1[j].conj()).im;
         let sq = match fracc.cutoff {
             FractalCutoff::Gaussian => {
                 if (fracc.fractal_dim - 3.0).abs() < f64::EPSILON {
@@ -908,6 +908,6 @@ mod tests {
         assert_relative_eq!(f11, 1.28159, max_relative = 1e-3);
         assert_relative_eq!(f12, -0.417852, max_relative = 1e-3);
         assert_relative_eq!(f33, 1.21156, max_relative = 1e-3);
-        assert_relative_eq!(f34, 5.68434e-4, max_relative = 2e-3);
+        assert_relative_eq!(f34, -5.68434e-4, max_relative = 2e-3);
     }
 }

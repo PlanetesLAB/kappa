@@ -19,10 +19,12 @@
 //!   where column `0` holds $\theta_{j} \in [0, \pi/2]$ and column `1` holds
 //!   the supplementary angle $\pi - \theta_{j} \in [\pi/2, \pi]$.
 //! - **Mueller matrix mapping:** From the unnormalized scattering intensities
-//!   in [`DhsResult`], the normalized
-//!   [Hovenier et al. (2004)](https://ui.adsabs.harvard.edu/abs/2004ASSL..318.....H/abstract)
-//!   elements are
-//!   $$F_{11} = \gamma (i_{2} + i_{1}), \quad F_{12} = \gamma (i_{2} - i_{1}), \quad F_{33} = 2 \gamma s_{21}, \quad F_{34} = -2 \gamma d_{21},$$
+//!   in [`DhsResult`], the elements normalized as in
+//!   [Hovenier et al. (2004)](https://ui.adsabs.harvard.edu/abs/2004ASSL..318.....H/abstract),
+//!   with the sign of $F_{34}$ of
+//!   [Bohren & Huffman (1983)](https://ui.adsabs.harvard.edu/abs/1983asls.book.....B/abstract),
+//!   are
+//!   $$F_{11} = \gamma (i_{2} + i_{1}), \quad F_{12} = \gamma (i_{2} - i_{1}), \quad F_{33} = 2 \gamma s_{21}, \quad F_{34} = 2 \gamma d_{21},$$
 //!   with $\gamma = 2\pi / (C_{\mathrm{sca}} k^{2})$ and
 //!   $C_{\mathrm{sca}} = Q_{\mathrm{sca}} \pi r_{\mathrm{shell}}^{2}$.
 #![allow(clippy::inline_always)]
@@ -489,7 +491,7 @@ mod tests {
                 let f11 = (dhs.i2[[j, k]] + dhs.i1[[j, k]]) * factor;
                 let f12 = (dhs.i2[[j, k]] - dhs.i1[[j, k]]) * factor;
                 let f33 = 2.0 * dhs.s21[[j, k]] * factor;
-                let f34 = -2.0 * dhs.d21[[j, k]] * factor;
+                let f34 = 2.0 * dhs.d21[[j, k]] * factor;
                 assert_relative_eq!(f11, mie.f11[idx], max_relative = 1e-9);
                 assert_relative_eq!(f12, mie.f12[idx], max_relative = 1e-9);
                 assert_relative_eq!(f33, mie.f33[idx], max_relative = 1e-9);
@@ -518,7 +520,7 @@ mod tests {
                 let s11 = f64::midpoint(dhs.i2[[j, k]], dhs.i1[[j, k]]);
                 let s12 = 0.5 * (dhs.i2[[j, k]] - dhs.i1[[j, k]]);
                 let s33 = dhs.s21[[j, k]];
-                let s34 = -dhs.d21[[j, k]];
+                let s34 = dhs.d21[[j, k]];
                 assert_relative_eq!(
                     s11 * s11,
                     s12 * s12 + s33 * s33 + s34 * s34,

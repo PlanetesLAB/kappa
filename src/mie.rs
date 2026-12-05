@@ -11,10 +11,11 @@
 //! the $e^{+i \omega t}$ harmonic time convention of the solver. Because
 //! homogeneous spheres satisfy $F_{22}(\theta) = F_{11}(\theta)$ and
 //! $F_{44}(\theta) = F_{33}(\theta)$, only the four independent Mueller matrix
-//! elements $F_{11}, F_{12}, F_{33}, F_{34}$ are returned, normalized in the
-//! [Hovenier et al. (2004)](https://ui.adsabs.harvard.edu/abs/2004ASSL..318.....H/abstract)
-//! convention:
+//! elements $F_{11}, F_{12}, F_{33}, F_{34}$ are returned, normalized as in
+//! [Hovenier et al. (2004)](https://ui.adsabs.harvard.edu/abs/2004ASSL..318.....H/abstract):
 //! $$\frac{1}{2} \int_{0}^{\pi} F_{11}(\theta) \sin\theta \thinspace \mathrm{d}\theta = 1.$$
+//! The sign of $F_{34}$ follows
+//! [Bohren & Huffman (1983)](https://ui.adsabs.harvard.edu/abs/1983asls.book.....B/abstract).
 #![allow(clippy::inline_always)]
 
 use std::f64::consts::PI;
@@ -91,7 +92,8 @@ pub struct MieResult {
     pub f12: RVector,
     /// Normalized diagonal polarization element $F_{33}(\theta)$ on `theta_deg`.
     pub f33: RVector,
-    /// Normalized circular-polarization element $F_{34}(\theta)$ on `theta_deg`.
+    /// Normalized circular-polarization element $F_{34}(\theta)$ on `theta_deg`
+    /// (Bohren & Huffman 1983 sign convention).
     pub f34: RVector,
 }
 
@@ -319,7 +321,8 @@ fn get_scattering_matrix(mie_cfg: &MieConfig, m: Complex64) -> Result<MieResult>
         mie_result.f11[i] = f_buf[[0, rev]];
         mie_result.f12[i] = f_buf[[1, rev]];
         mie_result.f33[i] = f_buf[[2, rev]];
-        mie_result.f34[i] = f_buf[[3, rev]];
+        // Bohren & Huffman (1983) sign convention.
+        mie_result.f34[i] = -f_buf[[3, rev]];
     }
 
     Ok(mie_result)

@@ -61,11 +61,11 @@
 //! - Material mass densities $\rho$: $\mathrm{g\thinspace cm^{-3}}$
 //! - Mass opacities $\kappa_{\mathrm{abs}}, \kappa_{\mathrm{sca}}, \kappa_{\mathrm{ext}}$:
 //!   $\mathrm{cm^{2}\thinspace g^{-1}}$
-//! - Standard scattering matrix elements $F_{ij}(\theta)$: dimensionless
-//!   [Hovenier et al. (2004)](https://ui.adsabs.harvard.edu/abs/2004ASSL..318.....H/abstract)
-//!   convention normalized so that
-//!   $$\frac{1}{2} \int_{0}^{\pi} F_{11}(\theta) \sin\theta \thinspace \mathrm{d}\theta = 1$$
-//!   with consistent sign convention for $F_{34}$ across Mie, DHS, MMF, and CDE.
+//! - Standard scattering matrix elements $F_{ij}(\theta)$: dimensionless,
+//!   normalized as in [Hovenier et al. (2004)](https://ui.adsabs.harvard.edu/abs/2004ASSL..318.....H/abstract):
+//!   $$\frac{1}{2} \int_{0}^{\pi} F_{11}(\theta) \sin\theta \thinspace \mathrm{d}\theta = 1.$$
+//!   The sign of $F_{34}$ follows [Bohren & Huffman (1983)](https://ui.adsabs.harvard.edu/abs/1983asls.book.....B/abstract)
+//!   for Mie, DHS, MMF, and CDE.
 //! - RADMC-3D output (`for_radmc = true`): $Z_{ij}(\theta)$ in
 //!   $\mathrm{cm^{2}\thinspace g^{-1}\thinspace sr^{-1}}$ normalized so that
 //!   $2\pi \int_{0}^{\pi} Z_{11}(\theta)\sin\theta\thinspace\mathrm{d}\theta = \kappa_{\mathrm{sca}}$.

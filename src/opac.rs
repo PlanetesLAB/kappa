@@ -1853,7 +1853,7 @@ impl PreparedModel {
                                         (dhs_result.i2[[j, 0]] - dhs_result.i1[[j, 0]]) * factor;
                                     mie_f22[j] = mie_f11[j];
                                     mie_f33[j] = dhs_result.s21[[j, 0]] * factor2;
-                                    mie_f34[j] = -dhs_result.d21[[j, 0]] * factor2;
+                                    mie_f34[j] = dhs_result.d21[[j, 0]] * factor2;
                                     mie_f44[j] = mie_f33[j];
 
                                     mie_f11[back] =
@@ -1862,7 +1862,7 @@ impl PreparedModel {
                                         (dhs_result.i2[[j, 1]] - dhs_result.i1[[j, 1]]) * factor;
                                     mie_f22[back] = mie_f11[back];
                                     mie_f33[back] = dhs_result.s21[[j, 1]] * factor2;
-                                    mie_f34[back] = -dhs_result.d21[[j, 1]] * factor2;
+                                    mie_f34[back] = dhs_result.d21[[j, 1]] * factor2;
                                     mie_f44[back] = mie_f33[back];
                                 }
                                 scat_mie = scat_mie_factor;
@@ -2639,7 +2639,7 @@ pub struct Mueller {
     pub f22: RVector,
     /// Diagonal polarization element $F_{33}(\theta)$.
     pub f33: RVector,
-    /// Circular-polarization element $F_{34}(\theta)$ (Hovenier et al. 2004
+    /// Circular-polarization element $F_{34}(\theta)$ (Bohren & Huffman 1983
     /// sign convention).
     pub f34: RVector,
     /// Circular-polarization diagonal element $F_{44}(\theta)$.
