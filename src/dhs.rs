@@ -382,35 +382,24 @@ pub fn toon_ackerman_1981(dhs_cfg: &DhsConfig) -> Result<DhsResult> {
         ac = ang_weight * acoe;
         bc = ang_weight * bcoe;
 
-        for (((s1f, s2f), &p), &t) in s1_fwd
-            .iter_mut()
-            .zip(s2_fwd.iter_mut())
-            .zip(&pi2)
-            .zip(&tau2)
-        {
-            *s1f += ac * p + bc * t;
-            *s2f += bc * p + ac * t;
-        }
-
-        if n % 2 == 0 {
-            for (((s1b, s2b), &p), &t) in s1_bwd
-                .iter_mut()
-                .zip(s2_bwd.iter_mut())
-                .zip(&pi2)
-                .zip(&tau2)
-            {
-                *s1b += bc * t - ac * p;
-                *s2b += ac * t - bc * p;
-            }
-        } else {
-            for (((s1b, s2b), &p), &t) in s1_bwd
-                .iter_mut()
-                .zip(s2_bwd.iter_mut())
-                .zip(&pi2)
-                .zip(&tau2)
-            {
-                *s1b += ac * p - bc * t;
-                *s2b += bc * p - ac * t;
+        // The forward and backward sums share the same four products; the
+        // backward sign alternates with the order through pi_n(-mu) = (-1)^(n-1) pi_n(mu)
+        // and tau_n(-mu) = (-1)^n tau_n(mu).
+        let (s1f, s2f) = (&mut s1_fwd[..n_ang], &mut s2_fwd[..n_ang]);
+        let (s1b, s2b) = (&mut s1_bwd[..n_ang], &mut s2_bwd[..n_ang]);
+        let (pin, taun) = (&pi2[..n_ang], &tau2[..n_ang]);
+        let even = n % 2 == 0;
+        for j in 0..n_ang {
+            let (a_p, b_t) = (ac * pin[j], bc * taun[j]);
+            let (b_p, a_t) = (bc * pin[j], ac * taun[j]);
+            s1f[j] += a_p + b_t;
+            s2f[j] += b_p + a_t;
+            if even {
+                s1b[j] += b_t - a_p;
+                s2b[j] += a_t - b_p;
+            } else {
+                s1b[j] += a_p - b_t;
+                s2b[j] += b_p - a_t;
             }
         }
 
