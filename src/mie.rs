@@ -34,7 +34,8 @@ pub struct MieConfig {
     /// (must satisfy $2 \le N_{\theta} \le 6000$).
     pub n_angles: usize,
     /// Series truncation threshold $\delta$: summation stops once an individual
-    /// multipole contribution $(2n + 1)(|a_{n}|^{2} + |b_{n}|^{2}) < \delta$.
+    /// multipole contribution $(2n + 1)(|a_{n}|^{2} + |b_{n}|^{2})$ falls below
+    /// $\delta \min(1, \sum_{k \le n} (2k + 1)(|a_{k}|^{2} + |b_{k}|^{2}))$.
     pub delta: f64,
     /// Minimum scattering angle $\theta_{\min}$ in degrees.
     pub theta_min: f64,
@@ -121,7 +122,8 @@ pub fn de_rooij_1984(mie_cfg: &MieConfig) -> Result<MieResult> {
 /// $n_{D} = \max(\lfloor |m|x + 4.05 (|m|x)^{1/3} + 70 \rfloor, n_{\max} + 70)$
 /// (ensuring stability even when $|m| < 1$). Evaluates $a_{n}$ and $b_{n}$ via
 /// [`riccati_bessel_and_log_deriv`] and [`mie_coefficients`], truncates the
-/// series once $(2n + 1)(|a_{n}|^{2} + |b_{n}|^{2}) < \delta$, pairs forward
+/// series once $(2n + 1)(|a_{n}|^{2} + |b_{n}|^{2})$ falls below $\delta$ times
+/// the partial sum (capped at $\delta$), pairs forward
 /// and backward angles when [`is_symmetric_grid`] holds (halving angular work),
 /// and normalizes $F_{ij}$ by $2 \sum (2n + 1)(|a_{n}|^{2} + |b_{n}|^{2})$.
 ///
@@ -204,7 +206,9 @@ fn get_scattering_matrix(mie_cfg: &MieConfig, m: Complex64) -> Result<MieResult>
         let term = (2.0 * (nf + 1.0) + 1.0) * (an[n].norm_sqr() + bn[n].norm_sqr());
         c_sca_sum += term;
         c_ext_sum += (2.0 * (nf + 1.0) + 1.0) * (an[n] + bn[n]).re;
-        if term < mie_cfg.delta {
+        // Relative to the partial sum, so that very small spheres keep the
+        // quadrupole terms needed for g and F34.
+        if term < mie_cfg.delta * c_sca_sum.min(1.0) {
             nstop = n;
             break;
         }
@@ -517,6 +521,22 @@ mod tests {
             q_abs_ray,
             max_relative = 1e-4
         );
+    }
+
+    #[test]
+    fn mie_small_sphere_keeps_quadrupole_terms() {
+        // x = 0.005: the dipole term alone is below an absolute threshold of 1e-12.
+        let wavelength = 2.0 * PI / 0.005;
+        let m = Complex64::new(1.7, 0.1);
+        let mut cfg = make_cfg(1.0, wavelength, m, 180);
+        cfg.delta = 1e-12;
+        let res = de_rooij_1984(&cfg).unwrap();
+        cfg.delta = 1e-30;
+        let reference = de_rooij_1984(&cfg).unwrap();
+        for j in [0, 45, 90, 135, 179] {
+            assert_relative_eq!(res.f11[j], reference.f11[j], max_relative = 1e-8);
+            assert_relative_eq!(res.f34[j], reference.f34[j], max_relative = 1e-8);
+        }
     }
 
     #[test]
