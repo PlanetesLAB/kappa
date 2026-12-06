@@ -1018,6 +1018,11 @@ impl PreparedModel {
                         "DHS size limits must be positive".into(),
                     ));
                 }
+                if config.n_angles > 2880 {
+                    return Err(KappaError::InvalidConfig(
+                        "DHS supports at most 2880 scattering angles".into(),
+                    ));
+                }
             }
             ScatteringMethod::Mmf {
                 monomer_radius,
@@ -3148,6 +3153,15 @@ mod tests {
         assert!(matches!(
             bad_mat.prepare(),
             Err(KappaError::UnknownMaterial(_))
+        ));
+        let mut dhs_angles = KappaConfig::diana();
+        dhs_angles.method = ScatteringMethod::dhs(0.8);
+        dhs_angles.n_angles = 2880;
+        assert!(dhs_angles.prepare().is_ok());
+        dhs_angles.n_angles = 2882;
+        assert!(matches!(
+            dhs_angles.prepare(),
+            Err(KappaError::InvalidConfig(_))
         ));
 
         // Tabulated size distribution + RADMC-3D scattering matrix + blend_only + split
