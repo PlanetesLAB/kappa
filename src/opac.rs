@@ -1725,7 +1725,10 @@ impl PreparedModel {
             Ok((mie_result.c_sca, mie_result.c_ext))
         };
 
-        let normalize_forward_peak = |mie_f11: &mut RVector, mie_f22: &mut RVector| {
+        let normalize_forward_peak = |mie_f11: &mut RVector,
+                                      mie_f22: &mut RVector,
+                                      mie_f33: &mut RVector,
+                                      mie_f44: &mut RVector| {
             let mut tot = 0.0;
             let mut tot2 = 0.0;
             for j in 0..nang {
@@ -1733,8 +1736,19 @@ impl PreparedModel {
                 tot += mie_f11[j] * sin_th;
                 tot2 += sin_th;
             }
-            mie_f11[0] = (mie_f11[0] + (tot2 - tot) / sin_th0).max(0.0);
-            mie_f22[0] = mie_f11[0];
+            // The correction is forward-scattered light, where F11 = F22 = F33 = F44.
+            let correction = (tot2 - tot) / sin_th0;
+            if mie_f11[0] + correction > 0.0 {
+                mie_f11[0] += correction;
+                mie_f22[0] += correction;
+                mie_f33[0] += correction;
+                mie_f44[0] += correction;
+            } else {
+                mie_f11[0] = 0.0;
+                mie_f22[0] = 0.0;
+                mie_f33[0] = 0.0;
+                mie_f44[0] = 0.0;
+            }
         };
 
         for is in 0..kps.ns {
@@ -1750,7 +1764,7 @@ impl PreparedModel {
                         &mut mie_f34,
                         &mut mie_f44,
                     )?;
-                    normalize_forward_peak(&mut mie_f11, &mut mie_f22);
+                    normalize_forward_peak(&mut mie_f11, &mut mie_f22, &mut mie_f33, &mut mie_f44);
                     let weight = kps.nr[is];
                     for j in 0..nang {
                         f11[j] += weight * mie_f11[j] * scat_mie;
@@ -1790,7 +1804,12 @@ impl PreparedModel {
                             &mut mie_f34,
                             &mut mie_f44,
                         )?;
-                        normalize_forward_peak(&mut mie_f11, &mut mie_f22);
+                        normalize_forward_peak(
+                            &mut mie_f11,
+                            &mut mie_f22,
+                            &mut mie_f33,
+                            &mut mie_f44,
+                        );
                         let weight = kps.wf.sum() * kps.nr[is];
                         for j in 0..nang {
                             f11[j] += weight * mie_f11[j] * scat_mie;
@@ -1884,7 +1903,12 @@ impl PreparedModel {
                             )?;
                         }
 
-                        normalize_forward_peak(&mut mie_f11, &mut mie_f22);
+                        normalize_forward_peak(
+                            &mut mie_f11,
+                            &mut mie_f22,
+                            &mut mie_f33,
+                            &mut mie_f44,
+                        );
                         let weight = kps.wf[ifn] * kps.nr[is];
                         for j in 0..nang {
                             f11[j] += weight * mie_f11[j] * scat_mie;
@@ -2871,11 +2895,7 @@ mod tests {
             assert_relative_eq!(m.f22[j], m.f11[j], max_relative = 1e-12);
             assert_relative_eq!(m.f44[j], m.f33[j], max_relative = 1e-12);
         }
-        assert!(
-            m.f33[0] / m.f11[0] > 0.95,
-            "DHS F33(0)/F11(0) = {}",
-            m.f33[0] / m.f11[0]
-        );
+        assert_relative_eq!(m.f33[0], m.f11[0], max_relative = 1e-6);
 
         // 0 < fmax <= 0.01 single hollow sphere
         cfg.method = ScatteringMethod::dhs(0.005);
@@ -2892,7 +2912,7 @@ mod tests {
         let p_cap = cfg.compute().unwrap();
         let m_cap = &p_cap.mueller[0];
         assert_relative_eq!(m_cap.f22[0], m_cap.f11[0], max_relative = 1e-12);
-        assert!(m_cap.f33[0] / m_cap.f11[0] > 0.90);
+        assert_relative_eq!(m_cap.f33[0], m_cap.f11[0], max_relative = 1e-6);
     }
 
     #[test]
