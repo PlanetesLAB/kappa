@@ -249,6 +249,25 @@ fn get_scattering_matrix(mie_cfg: &MieConfig, m: Complex64) -> Result<MieResult>
     let pitau_len = n_terms.max(2);
     let mut pi = RVector::zeros(pitau_len);
     let mut tau = RVector::zeros(pitau_len);
+    // Order factors of the pi/tau recurrence: (n + 2) / (n + 1) and n + 2.
+    let pi_ratio: Vec<f64> = (0..pitau_len)
+        .map(|n| (n as f64 + 2.0) / (n as f64 + 1.0))
+        .collect();
+    let n_plus_2: Vec<f64> = (0..pitau_len).map(|n| n as f64 + 2.0).collect();
+
+    // Angle-independent factors of the amplitude sums.
+    let plus_f: Vec<Complex64> = (0..n_terms)
+        .map(|n| forward_weight[n] * (an[n] + bn[n]))
+        .collect();
+    let min_f: Vec<Complex64> = (0..n_terms)
+        .map(|n| forward_weight[n] * (an[n] - bn[n]))
+        .collect();
+    let plus_b: Vec<Complex64> = (0..n_terms)
+        .map(|n| backward_weight[n] * (an[n] + bn[n]))
+        .collect();
+    let min_b: Vec<Complex64> = (0..n_terms)
+        .map(|n| backward_weight[n] * (an[n] - bn[n]))
+        .collect();
 
     let mut n_half: usize = 0;
     if symmetric {
@@ -260,17 +279,26 @@ fn get_scattering_matrix(mie_cfg: &MieConfig, m: Complex64) -> Result<MieResult>
         }
 
         for j in 0..n_half {
-            pitau_into(mie_result.cos_theta[j], &mut pi, &mut tau);
+            pitau_into(
+                mie_result.cos_theta[j],
+                &pi_ratio,
+                &n_plus_2,
+                &mut pi,
+                &mut tau,
+            );
             let mut s_plus_f = Complex::new(0.0, 0.0);
             let mut s_min_f = Complex::new(0.0, 0.0);
             let mut s_plus_b = Complex::new(0.0, 0.0);
             let mut s_min_b = Complex::new(0.0, 0.0);
 
+            let pi_s = &pi.as_slice().expect("contiguous")[..n_terms];
+            let tau_s = &tau.as_slice().expect("contiguous")[..n_terms];
             for n in 0..n_terms {
-                s_plus_f += forward_weight[n] * (an[n] + bn[n]) * (pi[n] + tau[n]);
-                s_min_f += forward_weight[n] * (an[n] - bn[n]) * (pi[n] - tau[n]);
-                s_plus_b += backward_weight[n] * (an[n] + bn[n]) * (pi[n] - tau[n]);
-                s_min_b += backward_weight[n] * (an[n] - bn[n]) * (pi[n] + tau[n]);
+                let (sum, diff) = (pi_s[n] + tau_s[n], pi_s[n] - tau_s[n]);
+                s_plus_f += plus_f[n] * sum;
+                s_min_f += min_f[n] * diff;
+                s_plus_b += plus_b[n] * diff;
+                s_min_b += min_b[n] * sum;
             }
             let conj_s_plus_f = s_plus_f.conj();
             let conj_s_min_f = s_min_f.conj();
@@ -291,13 +319,21 @@ fn get_scattering_matrix(mie_cfg: &MieConfig, m: Complex64) -> Result<MieResult>
         }
     } else {
         for j in 0..n_angles {
-            pitau_into(mie_result.cos_theta[j], &mut pi, &mut tau);
+            pitau_into(
+                mie_result.cos_theta[j],
+                &pi_ratio,
+                &n_plus_2,
+                &mut pi,
+                &mut tau,
+            );
             let mut s_plus_f = Complex::new(0.0, 0.0);
             let mut s_min_f = Complex::new(0.0, 0.0);
 
+            let pi_s = &pi.as_slice().expect("contiguous")[..n_terms];
+            let tau_s = &tau.as_slice().expect("contiguous")[..n_terms];
             for n in 0..n_terms {
-                s_plus_f += forward_weight[n] * (an[n] + bn[n]) * (pi[n] + tau[n]);
-                s_min_f += forward_weight[n] * (an[n] - bn[n]) * (pi[n] - tau[n]);
+                s_plus_f += plus_f[n] * (pi_s[n] + tau_s[n]);
+                s_min_f += min_f[n] * (pi_s[n] - tau_s[n]);
             }
             let conj_s_plus_f = s_plus_f.conj();
             let conj_s_min_f = s_min_f.conj();
@@ -465,8 +501,17 @@ fn mie_coefficients(
 /// $\mu = \cos\theta$ for $n = 1, \dots, N$ (stored 0-indexed) by upward
 /// recurrence into the pre-allocated buffers `pi` and `tau` (length $N \ge 2$).
 #[inline(always)]
-fn pitau_into(cos_theta: f64, pi: &mut RVector, tau: &mut RVector) {
+fn pitau_into(
+    cos_theta: f64,
+    pi_ratio: &[f64],
+    n_plus_2: &[f64],
+    pi: &mut RVector,
+    tau: &mut RVector,
+) {
     let nmax = pi.len();
+    let pi = &mut pi.as_slice_mut().expect("contiguous")[..nmax];
+    let tau = &mut tau.as_slice_mut().expect("contiguous")[..nmax];
+    let (pi_ratio, n_plus_2) = (&pi_ratio[..nmax], &n_plus_2[..nmax]);
     pi[0] = 1.0;
     pi[1] = 3.0 * cos_theta;
     let mut delta = 3.0 * cos_theta * cos_theta - 1.0;
@@ -475,10 +520,9 @@ fn pitau_into(cos_theta: f64, pi: &mut RVector, tau: &mut RVector) {
     tau[1] = 2.0 * delta - 1.0;
 
     for n in 1..(nmax - 1) {
-        let nf = n as f64;
-        pi[n + 1] = (nf + 2.0) / (nf + 1.0) * delta + cos_theta * pi[n];
+        pi[n + 1] = pi_ratio[n] * delta + cos_theta * pi[n];
         delta = cos_theta * pi[n + 1] - pi[n];
-        tau[n + 1] = (nf + 2.0) * delta - pi[n];
+        tau[n + 1] = n_plus_2[n] * delta - pi[n];
     }
 }
 
