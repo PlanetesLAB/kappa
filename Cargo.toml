@@ -1,6 +1,6 @@
 [package]
 name = "kappa"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 documentation = "https://docs.planeteslab.org/kappa/"
 

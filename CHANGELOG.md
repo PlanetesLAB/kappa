@@ -2,6 +2,32 @@
 
 All notable changes to `kappa` are documented in this file.
 
+## [1.6.0] - 2026-12-06
+
+### Added
+
+- **Mie asymmetry parameter (`mie`):** `MieResult::g_q_sca` holds $g\,Q_\mathrm{sca}$ from the series (Bohren & Huffman 1983, Eq. 4.62).
+- **All-order structure integral (`utils::bessel`):** `int_sph_bessel_all` evaluates the MMF structure integral $S_p(kR_g)$ for every order $p \le p_\mathrm{max}$ in one pass.
+
+### Changed
+
+- **Sign of $F_{34}$ (`mie`, `dhs`, `fractal`):** $F_{34}$ now follows the Bohren & Huffman (1983) convention for all three methods, the same as the IAU (1974) Stokes convention used by RADMC-3D. Earlier releases had the opposite sign. The normalization still follows Hovenier et al. (2004).
+- **Asymmetry parameter (`opac`):** $g$ is the $C_\mathrm{sca}$-weighted mean of the per-grain values instead of the integral of the binned $F_{11}$, which removes a bias of $\approx -6\times10^{-6}$ at 180 angles for small grains and the unconverged forward peak for MMF aggregates. With `chop_angle` set, $g$ is still the integral of the chopped $F_{11}$.
+- **Forward-peak correction (`opac`):** The correction applied to $F_{11}$ and $F_{22}$ in the first angle bin is now also applied to $F_{33}$ and $F_{44}$, so that $F_{22}(0) = F_{33}(0)$ as required for randomly oriented, mirror-symmetric particles.
+- **DHS angle limit (`opac`):** DHS with more than 2880 scattering angles is rejected with `InvalidConfig` instead of silently falling back to Mie.
+
+### Fixes
+
+- **Mie series truncation (`mie`):** The series stops when a term falls below `delta` relative to the partial scattering sum, not in absolute terms, so very small spheres ($x \lesssim 0.01$) keep their quadrupole terms ($F_{34}$ near 90° was 6% too small).
+
+### Performance
+
+- **DHS (`dhs`):** The angular functions and amplitudes are stored as contiguous per-order buffers, and the forward and backward amplitude sums share their four products. Opacities are byte-identical.
+- **Mie (`mie`):** The angle-independent factors $w_n(a_n \pm b_n)$ are computed once per grain, and the $\pi_n$, $\tau_n$ recurrence takes its order factors from tables. Opacities are byte-identical.
+- **MMF (`fractal`, `utils::bessel`):** The structure integral is evaluated for all orders at once. The power series for $j_p(u)$ stops once a term is below half an ulp of the partial sum and the terms decrease, which leaves every result bit-identical, and the correlation prefactor is computed once per integral.
+- **Scheduling (`opac`):** Wavelengths are handed out costliest (shortest) first, and grain sizes are evaluated in parallel within each wavelength and summed in size order, so results do not depend on the thread count. A single-wavelength DHS run now uses every core.
+- Apple M4 Max, 14 cores, median of 7 runs (one thread in parentheses), kappa 1.5.0 → 1.6.0 (optool 2.0.2): DHS 4.31 s → 2.03 s (34.4 s → 19.9 s; optool 2.18 s, 21.6 s), Mie 0.262 s → 0.221 s (2.26 s → 2.11 s; optool 0.271 s, 2.20 s), MMF 3.30 s → 0.287 s (27.1 s → 2.60 s; optool 0.536 s, 4.92 s), CDE 0.017 s (optool 0.036 s).
+
 ## [1.5.0] - 2026-12-04
 
 ### Added
