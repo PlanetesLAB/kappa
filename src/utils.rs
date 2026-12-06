@@ -25,6 +25,7 @@ pub mod bessel {
     use anyhow::Result;
     use anyhow::bail;
     use num_complex::{Complex, Complex64};
+    use planetes_ext::types::CVector;
 
     use crate::fractal::FractalConfig;
     use crate::fractal::{FractalCutoff, FractalGeometry};
@@ -208,6 +209,214 @@ pub mod bessel {
         }
 
         Ok(sp)
+    }
+
+    /// Evaluates the structure integral $S_{p}(X_{g})$ of [`int_sph_bessel`] for
+    /// all orders $p = 0, \dots, p_{\max}$ in a single pass over the
+    /// integration grid.
+    ///
+    /// Uses the same truncated bounds, $10^{5}$-node logarithmic trapezoidal
+    /// grid, regime boundaries ([`BoundaryCondition::TazakiTanaka`]), floors
+    /// and unitarity check as [`int_sph_bessel`], but evaluates $j_{p}(u)$ and
+    /// $y_{p}(u)$ for all orders at each node: upward recurrence for orders with
+    /// $\ln u > \ln x_{b}(p)$, one Miller downward recurrence for orders with
+    /// $\ln x_{a}(p) \le \ln u \le \ln x_{b}(p)$ (normalized to $j_{0}$ or $j_{1}$,
+    /// whichever is larger in magnitude), and the power series for the
+    /// remaining orders. Orders above the first underflow of $j_{p}$ (below
+    /// $10^{-70}$) contribute zero. This reduces the cost from
+    /// $O(N p_{\max}^{2})$ to $O(N p_{\max})$ for $N$ grid nodes.
+    ///
+    /// # Arguments
+    /// - `fracc`: Fractal aggregate configuration providing $d_{f}$, `cutoff`,
+    ///   and `geometry`.
+    /// - `x_g`: Dimensionless gyration size parameter $X_{g} = k R_{g}$.
+    /// - `pmax`: Highest multipole order $p_{\max}$.
+    ///
+    /// # Errors
+    /// Returns an error if any $S_{p}$ is non-finite, or if the unitarity
+    /// normalization deviates from $1$ by more than $10^{-3}$ when
+    /// `fracc.geometry != FractalGeometry::Tazaki`.
+    #[allow(clippy::similar_names)]
+    pub fn int_sph_bessel_all(fracc: &FractalConfig, x_g: f64, pmax: usize) -> Result<CVector> {
+        let floor_val = 1e-30;
+        let bess_floor = 1e-70;
+        let bess_ceiling = 1e70;
+        let eta1 = 25.0;
+        let eta2 = 40.0;
+        let nwarmup = 100;
+        let imax = 100;
+
+        let nn: usize = 100_000;
+        let nnf = nn as f64;
+
+        let umax = match fracc.cutoff {
+            FractalCutoff::Gaussian => 2.0 * x_g * (eta1 / fracc.fractal_dim).sqrt(),
+            FractalCutoff::Exponential => {
+                x_g * eta1 * (2.0 / (fracc.fractal_dim * (fracc.fractal_dim + 1.0))).sqrt()
+            }
+            FractalCutoff::FractalDimension => x_g * (2.0 * eta1).powf(1.0 / fracc.fractal_dim),
+        };
+        let umin = x_g * (-eta2 / fracc.fractal_dim).exp();
+        let ln_umin = umin.ln();
+        let d_ln_u = (umax / umin).ln() / (nnf - 1.0);
+        let node = |n: usize| (ln_umin + n as f64 * d_ln_u).exp();
+
+        let (a, b) = BoundaryCondition::TazakiTanaka.coefficients();
+        let lnxa: Vec<f64> = (0..=pmax)
+            .map(|p| {
+                let pf = p as f64;
+                a[0] * pf.powf(3.0) + a[1] * pf.powf(2.0) + a[2] * pf + a[3]
+            })
+            .collect();
+        let lnxb: Vec<f64> = (0..=pmax)
+            .map(|p| {
+                let pf = p as f64;
+                b[0] * pf.powf(3.0) + b[1] * pf.powf(2.0) + b[2] * pf + b[3]
+            })
+            .collect();
+
+        let mut sj = vec![0.0; pmax + 1];
+        let mut sy = vec![0.0; pmax + 1];
+        let mut k_buf = vec![0.0; pmax + nwarmup + 1];
+        let mut sp = vec![Complex64::new(0.0, 0.0); pmax + 1];
+        let mut unitary = 0.0;
+        // Number of orders with ln u >= ln x_a(p) and with ln u > ln x_b(p);
+        // both only grow along the grid because u increases.
+        let mut n_above_a = 0;
+        let mut n_above_b = 0;
+
+        for n in 0..nn {
+            let u_val = node(n);
+            let ln_u = ln_umin + n as f64 * d_ln_u;
+            // Trapezoidal weight of node n.
+            let wt = if n == 0 {
+                0.5 * (node(1) - u_val)
+            } else if n == nn - 1 {
+                0.5 * (u_val - node(n - 1))
+            } else {
+                0.5 * (node(n + 1) - node(n - 1))
+            };
+
+            while n_above_a <= pmax && ln_u >= lnxa[n_above_a] {
+                n_above_a += 1;
+            }
+            while n_above_b <= pmax && ln_u > lnxb[n_above_b] {
+                n_above_b += 1;
+            }
+            // Highest order not needing the series, and highest order using
+            // upward recurrence (0 if none).
+            let p_down = n_above_a.saturating_sub(1);
+            let p_up = n_above_b.saturating_sub(1);
+
+            let sin_u = u_val.sin();
+            let cos_u = u_val.cos();
+            let j0 = sin_u / u_val;
+            let j1 = sin_u / (u_val * u_val) - cos_u / u_val;
+
+            sj.fill(0.0);
+            sj[0] = j0;
+            let mut p_top = 0;
+
+            if n_above_b >= 2 {
+                sj[1] = j1;
+                for p in 1..p_up {
+                    sj[p + 1] = (2.0 * p as f64 + 1.0) / u_val * sj[p] - sj[p - 1];
+                }
+                p_top = p_up;
+            }
+
+            let p_first_down = if n_above_b >= 2 { p_up + 1 } else { 1 };
+            if p_down >= p_first_down {
+                let start = p_down + nwarmup;
+                let mut k1 = 0.0;
+                let mut k0 = 1.0;
+                for p in (0..=start).rev() {
+                    let kp = -k1 + (2.0 * p as f64 + 3.0) * k0 / u_val;
+                    k_buf[p] = kp;
+                    k1 = k0;
+                    k0 = kp;
+                }
+                let s = if j0.abs() >= j1.abs() {
+                    j0 / k_buf[0]
+                } else {
+                    j1 / k_buf[1]
+                };
+                for p in p_first_down..=p_down {
+                    sj[p] = s * k_buf[p];
+                    p_top = p;
+                    if sj[p].abs() <= bess_floor {
+                        break;
+                    }
+                }
+            }
+
+            if p_top == p_down && p_down < pmax && sj[p_down].abs() > bess_floor {
+                let mut f_n = 1.0;
+                for i in 1..=p_down {
+                    f_n *= u_val / (2.0 * i as f64 + 1.0);
+                }
+                for (p, sj_p) in sj.iter_mut().enumerate().skip(p_down + 1) {
+                    let pf = p as f64;
+                    f_n *= u_val / (2.0 * pf + 1.0);
+                    let mut xi = 1.0;
+                    let mut wa = 0.0;
+                    for i in 1..=imax {
+                        let ir = f64::from(i);
+                        xi = -u_val * u_val * xi / (2.0 * ir * (2.0 * ir + 2.0 * pf + 1.0));
+                        wa += xi;
+                        if (xi / wa).abs() <= bess_floor {
+                            break;
+                        }
+                    }
+                    *sj_p = f_n * (1.0 + wa);
+                    p_top = p;
+                    if sj_p.abs() <= bess_floor {
+                        break;
+                    }
+                }
+            }
+
+            sy.fill(0.0);
+            sy[0] = -cos_u / u_val;
+            if pmax >= 1 {
+                sy[1] = -cos_u / (u_val * u_val) - sin_u / u_val;
+                for p in 2..=pmax {
+                    sy[p] = (2.0 * p as f64 - 1.0) / u_val * sy[p - 1] - sy[p - 2];
+                    if sy[p].abs() >= bess_ceiling {
+                        break;
+                    }
+                }
+            }
+
+            let fc = two_point_correlation(fracc, u_val, x_g);
+            let base = wt * ((fracc.fractal_dim - 1.0) * ln_u).exp() * fc;
+            unitary += base;
+            for p in 0..=p_top {
+                sp[p] += base * sj[p] * Complex::new(sj[p], sy[p]);
+            }
+        }
+
+        let x_g_df = x_g.powf(fracc.fractal_dim);
+        unitary /= x_g_df;
+        for (p, val) in sp.iter_mut().enumerate() {
+            *val *= 0.5 / x_g_df;
+            if val.re.abs() < floor_val {
+                *val = Complex::new(floor_val, val.im);
+            }
+            if val.im.abs() < floor_val {
+                *val = Complex::new(val.re, -floor_val);
+            }
+            if !val.is_finite() {
+                bail!("Error in int_sph_bessel_all: non-finite S_p at order {p}");
+            }
+        }
+
+        let error = (1.0 - unitary).abs();
+        if fracc.geometry != FractalGeometry::Tazaki && error > 1.0e-3 {
+            bail!("Error in int_sph_bessel_all: error = {error}");
+        }
+
+        Ok(CVector::from_vec(sp))
     }
 
     /// Evaluates the spherical Bessel functions of the first and second kind,
@@ -720,6 +929,31 @@ mod tests {
             };
             let val = bessel::int_sph_bessel(&cfg_c, 2.0, 2).unwrap();
             assert!(val.re.is_finite() && val.im.is_finite());
+        }
+    }
+
+    #[test]
+    fn int_sph_bessel_all_matches_single_order() {
+        let pmax = 6;
+        for cutoff in [
+            FractalCutoff::Gaussian,
+            FractalCutoff::Exponential,
+            FractalCutoff::FractalDimension,
+        ] {
+            let cfg = FractalConfig {
+                cutoff,
+                geometry: FractalGeometry::Circular,
+                fractal_dim: 1.8,
+                ..Default::default()
+            };
+            for x_g in [0.3, 30.0] {
+                let all = bessel::int_sph_bessel_all(&cfg, x_g, pmax).unwrap();
+                for p in 0..=pmax {
+                    let one = bessel::int_sph_bessel(&cfg, x_g, p).unwrap();
+                    assert_relative_eq!(all[p].re, one.re, max_relative = 1e-11);
+                    assert_relative_eq!(all[p].im, one.im, max_relative = 1e-11);
+                }
+            }
         }
     }
 }

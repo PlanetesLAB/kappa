@@ -720,11 +720,8 @@ fn mean_field(fracc: &FractalConfig, ad: &CMatrix, x_g: f64, nmax: usize) -> Res
     }
 
     // Pre-compute the spherical Bessel integrals S_p(k R_g) for p = 0..=2*nmax
-    let mut s_p = CVector::zeros(pmax + 1);
-
-    for (p, val) in s_p.iter_mut().enumerate() {
-        *val = bessel::int_sph_bessel(fracc, x_g, p).context("IntegrationFailure: In Bessel")?;
-    }
+    let s_p =
+        bessel::int_sph_bessel_all(fracc, x_g, pmax).context("IntegrationFailure: In Bessel")?;
 
     let mut t = CTensor::zeros((2, nmax, nmax));
     for nu in 1..=nmax {
