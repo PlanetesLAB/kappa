@@ -78,6 +78,12 @@ pub struct MieResult {
     pub q_ext: f64,
     /// Single-scattering albedo $\omega = C_{\mathrm{sca}} / C_{\mathrm{ext}}$.
     pub albedo: f64,
+    /// Asymmetry-weighted scattering efficiency
+    /// $g Q_{\mathrm{sca}} = \langle \cos\theta \rangle Q_{\mathrm{sca}}$ from the
+    /// Mie coefficients
+    /// ([Bohren & Huffman 1983](https://ui.adsabs.harvard.edu/abs/1983asls.book.....B/abstract),
+    /// Eq. 4.62).
+    pub g_q_sca: f64,
     /// Geometric cross section $G = \pi a^{2}$ (not the asymmetry parameter
     /// $\langle \cos\theta \rangle$).
     pub g: f64,
@@ -156,6 +162,7 @@ fn get_scattering_matrix(mie_cfg: &MieConfig, m: Complex64) -> Result<MieResult>
         q_sca: 0.0,
         q_ext: 0.0,
         albedo: 0.0,
+        g_q_sca: 0.0,
         g: 0.0,
         r_eff: 0.0,
         x_eff: 0.0,
@@ -319,6 +326,17 @@ fn get_scattering_matrix(mie_cfg: &MieConfig, m: Complex64) -> Result<MieResult>
     mie_result.q_sca = mie_result.c_sca / geom_cross;
     mie_result.q_ext = mie_result.c_ext / geom_cross;
     mie_result.albedo = mie_result.c_sca / mie_result.c_ext;
+
+    let mut g_sum = 0.0;
+    for n in 0..n_terms {
+        let nf = n as f64 + 1.0;
+        if n + 1 < n_terms {
+            g_sum += nf * (nf + 2.0) / (nf + 1.0)
+                * (an[n] * an[n + 1].conj() + bn[n] * bn[n + 1].conj()).re;
+        }
+        g_sum += (2.0 * nf + 1.0) / (nf * (nf + 1.0)) * (an[n] * bn[n].conj()).re;
+    }
+    mie_result.g_q_sca = 2.0 * g_sum / c_sca_sum * mie_result.q_sca;
 
     for i in 0..mie_cfg.n_angles {
         let rev = mie_cfg.n_angles - i - 1;
@@ -521,6 +539,18 @@ mod tests {
             q_abs_ray,
             max_relative = 1e-4
         );
+    }
+
+    #[test]
+    fn mie_asymmetry_parameter_matches_bohren_huffman() {
+        // Reference values from the Bohren & Huffman (1983) BHMIE algorithm.
+        for (x, m, g_ref) in [
+            (3.0, Complex64::new(1.5, 0.1), 0.782_128_057),
+            (0.5, Complex64::new(1.7, 0.1), 0.053_841_525),
+        ] {
+            let res = de_rooij_1984(&make_cfg(1.0, 2.0 * PI / x, m, 180)).unwrap();
+            assert_relative_eq!(res.g_q_sca / res.q_sca, g_ref, max_relative = 1e-8);
+        }
     }
 
     #[test]

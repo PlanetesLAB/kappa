@@ -1662,8 +1662,10 @@ impl PreparedModel {
     /// integrated cross sections to mass opacities
     /// $\kappa = 10^{4} C / M$ ($\mathrm{cm^{2}\thinspace g^{-1}}$), applies
     /// optional forward-peak chopping (`chop_angle`), computes
-    /// $g = \langle \cos\theta \rangle$, and zeroes untrusted MMF scattering
-    /// matrices unless `keep_approximate_scattering` is set.
+    /// $g = \langle \cos\theta \rangle$ as the $C_{\mathrm{sca}}$-weighted mean of the
+    /// per-grain values (or from the chopped $F_{11}$ when `chop_angle` is set),
+    /// and zeroes untrusted MMF scattering matrices unless
+    /// `keep_approximate_scattering` is set.
     fn over_wavelengths(&self, ilam: usize, kps: &KappaState) -> Result<KappaResult, KappaError> {
         let qabsdqext_min = 1e-4;
         let wavelength = self.wavelengths[ilam];
@@ -1678,6 +1680,7 @@ impl PreparedModel {
         let mut f34 = RVector::zeros(nang);
         let mut f44 = RVector::zeros(nang);
         let mut csca = 0.0;
+        let mut g_csca = 0.0;
         let mut cabs = 0.0;
         let mut cext = 0.0;
         let mut smat_nbad = 0;
@@ -1702,7 +1705,7 @@ impl PreparedModel {
                         mie_f33: &mut RVector,
                         mie_f34: &mut RVector,
                         mie_f44: &mut RVector|
-         -> Result<(f64, f64), KappaError> {
+         -> Result<(f64, f64, f64), KappaError> {
             let lmie = if rad / wavelength < 5000.0 {
                 wavelength
             } else {
@@ -1727,7 +1730,12 @@ impl PreparedModel {
                 mie_f34[j] = mie_result.f34[j];
                 mie_f44[j] = mie_result.f33[j];
             }
-            Ok((mie_result.c_sca, mie_result.c_ext))
+            let g_mie = if mie_result.q_sca > 0.0 {
+                mie_result.g_q_sca / mie_result.q_sca
+            } else {
+                0.0
+            };
+            Ok((mie_result.c_sca, mie_result.c_ext, g_mie))
         };
 
         let normalize_forward_peak = |mie_f11: &mut RVector,
@@ -1760,7 +1768,7 @@ impl PreparedModel {
             let r1 = kps.r[is];
             match self.config.method {
                 ScatteringMethod::Mie { .. } => {
-                    let (scat_mie, mut ext_mie) = eval_mie(
+                    let (scat_mie, mut ext_mie, g_mie) = eval_mie(
                         r1,
                         &mut mie_f11,
                         &mut mie_f12,
@@ -1786,6 +1794,7 @@ impl PreparedModel {
                     }
                     cext += weight * ext_mie;
                     csca += weight * scat_mie;
+                    g_csca += weight * scat_mie * g_mie;
                     cabs += weight * camie;
                     let v_grain = 4.0 * PI * r1.powi(3) / 3.0;
                     mass += weight * self.rho_av * v_grain;
@@ -1800,7 +1809,7 @@ impl PreparedModel {
                     let too_large = kps.f[0] > 0.0 && r1 * wvno > size_limit;
                     if too_large {
                         let rad = r1 / (1.0 - kps.f[kps.ifmn]).powf(1.0 / 3.0);
-                        let (scat_mie, mut ext_mie) = eval_mie(
+                        let (scat_mie, mut ext_mie, g_mie) = eval_mie(
                             rad,
                             &mut mie_f11,
                             &mut mie_f12,
@@ -1831,6 +1840,7 @@ impl PreparedModel {
                         }
                         cext += weight * ext_mie;
                         csca += weight * scat_mie;
+                        g_csca += weight * scat_mie * g_mie;
                         cabs += weight * camie;
                         let v_grain = 4.0 * PI * r1.powi(3) / 3.0;
                         mass += weight * self.rho_av * v_grain;
@@ -1841,6 +1851,7 @@ impl PreparedModel {
                     for ifn in 0..kps.nf {
                         let mut spheres = kps.f[ifn] == 0.0;
                         let mut scat_mie: f64 = 0.0;
+                        let mut g_grain: f64 = 0.0;
                         let mut ext_mie: f64 = 0.0;
 
                         if !spheres {
@@ -1890,6 +1901,9 @@ impl PreparedModel {
                                     mie_f44[back] = mie_f33[back];
                                 }
                                 scat_mie = scat_mie_factor;
+                                if dhs_result.q_sca > 0.0 {
+                                    g_grain = dhs_result.g_q_sca / dhs_result.q_sca;
+                                }
                                 ext_mie = ext_mie_factor;
                             } else {
                                 spheres = true;
@@ -1897,7 +1911,7 @@ impl PreparedModel {
                         }
 
                         if spheres {
-                            (scat_mie, ext_mie) = eval_mie(
+                            (scat_mie, ext_mie, g_grain) = eval_mie(
                                 r1,
                                 &mut mie_f11,
                                 &mut mie_f12,
@@ -1930,6 +1944,7 @@ impl PreparedModel {
                         }
                         cext += weight * ext_mie;
                         csca += weight * scat_mie;
+                        g_csca += weight * scat_mie * g_grain;
                         cabs += weight * camie;
                         let v_grain = 4.0 * PI * r1.powi(3) / 3.0;
                         mass += weight * self.rho_av * v_grain;
@@ -1997,6 +2012,7 @@ impl PreparedModel {
                     }
                     cext += kps.nr[is] * frac_result.c_ext;
                     csca += kps.nr[is] * frac_result.c_sca;
+                    g_csca += kps.nr[is] * frac_result.c_sca * frac_result.g;
                     cabs += kps.nr[is] * frac_result.c_abs;
                     mass += kps.nr[is] * m_agg;
                     vol += kps.nr[is] * v_agg;
@@ -2085,18 +2101,24 @@ impl PreparedModel {
             }
         }
 
-        let mut tot = 0.0;
-        let mut g = 0.0;
+        let chopped = self.config.chop_angle.is_some_and(|angle| angle > 0.0);
+        let mut g = if chopped {
+            // The chopped phase function no longer matches the per-grain values.
+            let mut tot = 0.0;
+            let mut g_f11 = 0.0;
+            for i in 0..nang {
+                let theta = PI * (i as f64 + 0.5) / nangf;
+                let sin_th = theta.sin();
+                g_f11 += f11[i] * theta.cos() * sin_th;
+                tot += f11[i] * sin_th;
+            }
+            if tot > 0.0 { g_f11 / tot } else { 0.0 }
+        } else if csca > 0.0 {
+            g_csca / csca
+        } else {
+            0.0
+        };
         let trust = smat_nbad == 0;
-        for i in 0..nang {
-            let theta = PI * (i as f64 + 0.5) / nangf;
-            let sin_th = theta.sin();
-            g += f11[i] * theta.cos() * sin_th;
-            tot += f11[i] * sin_th;
-        }
-        if tot > 0.0 {
-            g /= tot;
-        }
 
         let keep_approx = matches!(
             self.config.method,
@@ -2880,6 +2902,22 @@ mod tests {
             source: None,
         };
         assert_eq!((table.a_min(), table.a_max()), (0.5, 7.0));
+    }
+
+    #[test]
+    fn small_grain_g_independent_of_angular_grid() {
+        for method in [ScatteringMethod::mie(), ScatteringMethod::dhs(0.8)] {
+            let mut cfg = KappaConfig::diana();
+            cfg.size_distribution = SizeDistribution::Monodisperse { radius: 0.01 };
+            cfg.wavelengths = WavelengthGrid::Single { wavelength: 1000.0 };
+            cfg.method = method;
+            cfg.n_angles = 90;
+            let g_coarse = cfg.compute().unwrap().g[0];
+            cfg.n_angles = 720;
+            let g_fine = cfg.compute().unwrap().g[0];
+            assert!(g_coarse > 0.0);
+            assert_relative_eq!(g_coarse, g_fine, max_relative = 1e-12);
+        }
     }
 
     #[test]
