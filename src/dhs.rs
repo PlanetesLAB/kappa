@@ -202,17 +202,16 @@ pub fn toon_ackerman_1981(dhs_cfg: &DhsConfig) -> Result<DhsResult> {
         }
     }
 
-    let mut sin2_theta = RVector::zeros(dhs_cfg.n_angles);
-    let mut pi = RMatrix::zeros((dhs_cfg.n_angles, 3));
-    let mut tau = RMatrix::zeros((dhs_cfg.n_angles, 3));
-
-    for j in 0..dhs_cfg.n_angles {
-        sin2_theta[j] = 1.0 - dhs_cfg.cos_theta[j] * dhs_cfg.cos_theta[j];
-        pi[[j, 0]] = 0.0;
-        pi[[j, 1]] = 1.0;
-        tau[[j, 0]] = 0.0;
-        tau[[j, 1]] = dhs_cfg.cos_theta[j];
-    }
+    // Angular functions of orders n - 2, n - 1 and n, each contiguous over angles.
+    let n_ang = dhs_cfg.n_angles;
+    let cos_theta: Vec<f64> = dhs_cfg.cos_theta.iter().take(n_ang).copied().collect();
+    let sin2_theta: Vec<f64> = cos_theta.iter().map(|&c| 1.0 - c * c).collect();
+    let mut pi0 = vec![0.0; n_ang];
+    let mut pi1 = vec![1.0; n_ang];
+    let mut pi2 = vec![0.0; n_ang];
+    let mut tau0 = vec![0.0; n_ang];
+    let mut tau1 = cos_theta.clone();
+    let mut tau2 = vec![0.0; n_ang];
 
     let cos_x = x_shell.cos();
     let sin_x = x_shell.sin();
@@ -303,15 +302,17 @@ pub fn toon_ackerman_1981(dhs_cfg: &DhsConfig) -> Result<DhsResult> {
     let mut ac = 1.5 * acoe;
     let mut bc = 1.5 * bcoe;
 
-    let mut s1 = CMatrix::zeros((dhs_cfg.n_angles, 2));
-    let mut s2 = CMatrix::zeros((dhs_cfg.n_angles, 2));
-
-    for j in 0..dhs_cfg.n_angles {
-        s1[[j, 0]] = ac * pi[[j, 1]] + bc * tau[[j, 1]];
-        s1[[j, 1]] = ac * pi[[j, 1]] - bc * tau[[j, 1]];
-        s2[[j, 0]] = bc * pi[[j, 1]] + ac * tau[[j, 1]];
-        s2[[j, 1]] = bc * pi[[j, 1]] - ac * tau[[j, 1]];
-    }
+    // Amplitudes at theta (forward) and pi - theta (backward).
+    let first_order = |a: Complex64, b: Complex64| -> Vec<Complex64> {
+        pi1.iter()
+            .zip(&tau1)
+            .map(|(&p, &t)| a * p + b * t)
+            .collect()
+    };
+    let mut s1_fwd = first_order(ac, bc);
+    let mut s1_bwd = first_order(ac, -bc);
+    let mut s2_fwd = first_order(bc, ac);
+    let mut s2_bwd = first_order(bc, -ac);
 
     n = 2;
     let mut term_mag = 1.5;
@@ -321,11 +322,18 @@ pub fn toon_ackerman_1981(dhs_cfg: &DhsConfig) -> Result<DhsResult> {
         let two_n_m1 = 2.0 * nf - 1.0;
         let n_m1 = nf - 1.0;
 
-        for j in 0..dhs_cfg.n_angles {
-            pi[[j, 2]] = (two_n_m1 * pi[[j, 1]] * dhs_cfg.cos_theta[j] - nf * pi[[j, 0]]) / n_m1;
-            tau[[j, 2]] = dhs_cfg.cos_theta[j] * (pi[[j, 2]] - pi[[j, 0]])
-                - two_n_m1 * sin2_theta[j] * pi[[j, 1]]
-                + tau[[j, 0]];
+        for (((p2, &p1), &p0), &c) in pi2.iter_mut().zip(&pi1).zip(&pi0).zip(&cos_theta) {
+            *p2 = (two_n_m1 * p1 * c - nf * p0) / n_m1;
+        }
+        for (((((t2, &t0), &p2), &p1), &p0), (&c, &s2t)) in tau2
+            .iter_mut()
+            .zip(&tau0)
+            .zip(&pi2)
+            .zip(&pi1)
+            .zip(&pi0)
+            .zip(cos_theta.iter().zip(&sin2_theta))
+        {
+            *t2 = c * (p2 - p0) - two_n_m1 * s2t * p1 + t0;
         }
 
         wm1 = wfn[0];
@@ -374,20 +382,35 @@ pub fn toon_ackerman_1981(dhs_cfg: &DhsConfig) -> Result<DhsResult> {
         ac = ang_weight * acoe;
         bc = ang_weight * bcoe;
 
-        for j in 0..dhs_cfg.n_angles {
-            s1[[j, 0]] += ac * pi[[j, 2]] + bc * tau[[j, 2]];
-            s2[[j, 0]] += bc * pi[[j, 2]] + ac * tau[[j, 2]];
+        for (((s1f, s2f), &p), &t) in s1_fwd
+            .iter_mut()
+            .zip(s2_fwd.iter_mut())
+            .zip(&pi2)
+            .zip(&tau2)
+        {
+            *s1f += ac * p + bc * t;
+            *s2f += bc * p + ac * t;
         }
 
         if n % 2 == 0 {
-            for j in 0..dhs_cfg.n_angles {
-                s1[[j, 1]] += bc * tau[[j, 2]] - ac * pi[[j, 2]];
-                s2[[j, 1]] += ac * tau[[j, 2]] - bc * pi[[j, 2]];
+            for (((s1b, s2b), &p), &t) in s1_bwd
+                .iter_mut()
+                .zip(s2_bwd.iter_mut())
+                .zip(&pi2)
+                .zip(&tau2)
+            {
+                *s1b += bc * t - ac * p;
+                *s2b += ac * t - bc * p;
             }
         } else {
-            for j in 0..dhs_cfg.n_angles {
-                s1[[j, 1]] += ac * pi[[j, 2]] - bc * tau[[j, 2]];
-                s2[[j, 1]] += bc * pi[[j, 2]] - ac * tau[[j, 2]];
+            for (((s1b, s2b), &p), &t) in s1_bwd
+                .iter_mut()
+                .zip(s2_bwd.iter_mut())
+                .zip(&pi2)
+                .zip(&tau2)
+            {
+                *s1b += ac * p - bc * t;
+                *s2b += bc * p - ac * t;
             }
         }
 
@@ -396,23 +419,25 @@ pub fn toon_ackerman_1981(dhs_cfg: &DhsConfig) -> Result<DhsResult> {
             return Err(anyhow!("InsufficentDimensions"));
         }
 
-        for j in 0..dhs_cfg.n_angles {
-            pi[[j, 0]] = pi[[j, 1]];
-            pi[[j, 1]] = pi[[j, 2]];
-            tau[[j, 0]] = tau[[j, 1]];
-            tau[[j, 1]] = tau[[j, 2]];
-        }
+        // Shift orders down by one; the old n - 2 buffer is overwritten next.
+        std::mem::swap(&mut pi0, &mut pi1);
+        std::mem::swap(&mut pi1, &mut pi2);
+        std::mem::swap(&mut tau0, &mut tau1);
+        std::mem::swap(&mut tau1, &mut tau2);
 
         prev_acoe = acoe;
         prev_bcoe = bcoe;
     }
 
-    for j in 0..dhs_cfg.n_angles {
-        for k in 0..2 {
-            dhs_result.i1[[j, k]] = s1[[j, k]].norm_sqr();
-            dhs_result.i2[[j, k]] = s2[[j, k]].norm_sqr();
-            dhs_result.s21[[j, k]] = s1[[j, k]].re * s2[[j, k]].re + s1[[j, k]].im * s2[[j, k]].im;
-            dhs_result.d21[[j, k]] = s2[[j, k]].re * s1[[j, k]].im - s1[[j, k]].re * s2[[j, k]].im;
+    for j in 0..n_ang {
+        for (k, (s1, s2)) in [(s1_fwd[j], s2_fwd[j]), (s1_bwd[j], s2_bwd[j])]
+            .into_iter()
+            .enumerate()
+        {
+            dhs_result.i1[[j, k]] = s1.norm_sqr();
+            dhs_result.i2[[j, k]] = s2.norm_sqr();
+            dhs_result.s21[[j, k]] = s1.re * s2.re + s1.im * s2.im;
+            dhs_result.d21[[j, k]] = s2.re * s1.im - s1.re * s2.im;
         }
     }
 
