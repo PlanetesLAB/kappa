@@ -30,7 +30,10 @@ pub mod bessel {
     use crate::fractal::FractalConfig;
     use crate::fractal::{FractalCutoff, FractalGeometry};
 
-    use super::special::two_point_correlation;
+    use super::special::{correlation_prefactor, correlation_shape, two_point_correlation};
+
+    /// $2^{-54}$: a term below this fraction of a sum is less than half an ulp of it.
+    const HALF_ULP_REL: f64 = f64::EPSILON / 4.0;
 
     /// Regime boundary parameterization for evaluating the spherical Bessel
     /// function of the first kind $j_{p}(x)$.
@@ -275,6 +278,7 @@ pub mod bessel {
             })
             .collect();
 
+        let corr_prefactor = correlation_prefactor(fracc);
         let mut sj = vec![0.0; pmax + 1];
         let mut sy = vec![0.0; pmax + 1];
         let mut k_buf = vec![0.0; pmax + nwarmup + 1];
@@ -285,16 +289,18 @@ pub mod bessel {
         let mut n_above_a = 0;
         let mut n_above_b = 0;
 
+        let mut u_prev = 0.0;
+        let mut u_val = node(0);
         for n in 0..nn {
-            let u_val = node(n);
+            let u_next = if n + 1 < nn { node(n + 1) } else { 0.0 };
             let ln_u = ln_umin + n as f64 * d_ln_u;
             // Trapezoidal weight of node n.
             let wt = if n == 0 {
-                0.5 * (node(1) - u_val)
+                0.5 * (u_next - u_val)
             } else if n == nn - 1 {
-                0.5 * (u_val - node(n - 1))
+                0.5 * (u_val - u_prev)
             } else {
-                0.5 * (node(n + 1) - node(n - 1))
+                0.5 * (u_next - u_prev)
             };
 
             while n_above_a <= pmax && ln_u >= lnxa[n_above_a] {
@@ -360,11 +366,17 @@ pub mod bessel {
                     f_n *= u_val / (2.0 * pf + 1.0);
                     let mut xi = 1.0;
                     let mut wa = 0.0;
+                    let neg_u2 = -u_val * u_val;
                     for i in 1..=imax {
                         let ir = f64::from(i);
-                        xi = -u_val * u_val * xi / (2.0 * ir * (2.0 * ir + 2.0 * pf + 1.0));
+                        xi = neg_u2 * xi / (2.0 * ir * (2.0 * ir + 2.0 * pf + 1.0));
                         wa += xi;
-                        if (xi / wa).abs() <= bess_floor {
+                        // Once the terms decrease and fall below half an ulp of the
+                        // partial sum, adding further terms cannot change it.
+                        if xi.abs() < wa.abs() * HALF_ULP_REL
+                            && (-neg_u2 < 2.0 * (ir + 1.0) * (2.0 * ir + 2.0 * pf + 3.0)
+                                || (xi / wa).abs() <= bess_floor)
+                        {
                             break;
                         }
                     }
@@ -388,12 +400,14 @@ pub mod bessel {
                 }
             }
 
-            let fc = two_point_correlation(fracc, u_val, x_g);
+            let fc = corr_prefactor * correlation_shape(fracc, u_val, x_g);
             let base = wt * ((fracc.fractal_dim - 1.0) * ln_u).exp() * fc;
             unitary += base;
             for p in 0..=p_top {
                 sp[p] += base * sj[p] * Complex::new(sj[p], sy[p]);
             }
+            u_prev = u_val;
+            u_val = u_next;
         }
 
         let x_g_df = x_g.powf(fracc.fractal_dim);
@@ -726,19 +740,43 @@ pub mod special {
     ///   $f_{c}(y) = \frac{d_{f}}{2} \exp(-y^{d_{f}} / 2)$.
     #[must_use]
     pub fn two_point_correlation(fracc: &FractalConfig, u: f64, x: f64) -> f64 {
+        correlation_prefactor(fracc) * correlation_shape(fracc, u, x)
+    }
+
+    /// Normalization of [`two_point_correlation`], independent of $u$.
+    pub(crate) fn correlation_prefactor(fracc: &FractalConfig) -> f64 {
         let df = fracc.fractal_dim;
         match fracc.cutoff {
             FractalCutoff::Gaussian => {
                 let c = 0.25 * df;
-                (2.0 * c.powf(0.5 * df) / gamma(0.5 * df)) * (-c * u * u / x / x).exp()
+                2.0 * c.powf(0.5 * df) / gamma(0.5 * df)
             }
             FractalCutoff::Exponential => {
                 let c = (0.5 * df * (df + 1.0)).sqrt();
-                (c.powf(df) / gamma(df)) * (-c * u / x).exp()
+                c.powf(df) / gamma(df)
             }
             FractalCutoff::FractalDimension => {
                 let c = 0.5;
-                (c * df) * (-c * (u / x).powf(df)).exp()
+                c * df
+            }
+        }
+    }
+
+    /// Cutoff factor of [`two_point_correlation`] at $u$.
+    pub(crate) fn correlation_shape(fracc: &FractalConfig, u: f64, x: f64) -> f64 {
+        let df = fracc.fractal_dim;
+        match fracc.cutoff {
+            FractalCutoff::Gaussian => {
+                let c = 0.25 * df;
+                (-c * u * u / x / x).exp()
+            }
+            FractalCutoff::Exponential => {
+                let c = (0.5 * df * (df + 1.0)).sqrt();
+                (-c * u / x).exp()
+            }
+            FractalCutoff::FractalDimension => {
+                let c = 0.5;
+                (-c * (u / x).powf(df)).exp()
             }
         }
     }
