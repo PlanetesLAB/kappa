@@ -42,7 +42,7 @@ use num_complex::{Complex, Complex64};
 use planetes_ext::progress::Progress;
 use planetes_ext::quadrature::gauss_legendre;
 use planetes_ext::types::{BVector, RVector};
-use rayon::iter::{IntoParallelIterator, ParallelIterator};
+use rayon::iter::{IntoParallelIterator, ParallelBridge, ParallelIterator};
 
 use crate::components::StaticComponent;
 use crate::components::try_get_lnk_data;
@@ -1605,16 +1605,23 @@ impl PreparedModel {
                 .collect()
         } else {
             let progress = self.progress("wavelengths", nlam);
-            (0..nlam)
-                .into_par_iter()
+            // The shortest wavelengths cost the most, so they are handed out first,
+            // one at a time, to keep the last cores from waiting on them.
+            let mut order: Vec<usize> = (0..nlam).collect();
+            order.sort_by(|&a, &b| self.wavelengths[a].total_cmp(&self.wavelengths[b]));
+            let mut done: Vec<(usize, Result<KappaResult, KappaError>)> = order
+                .into_iter()
+                .par_bridge()
                 .map(|ilam| {
                     let res = self.over_wavelengths(ilam, &kps);
                     if !self.config.quiet {
                         progress.inc(1);
                     }
-                    res
+                    (ilam, res)
                 })
-                .collect()
+                .collect();
+            done.sort_by_key(|&(ilam, _)| ilam);
+            done.into_iter().map(|(_, res)| res).collect()
         };
 
         let lamrs = results?;
@@ -1655,18 +1662,16 @@ impl PreparedModel {
     }
 
     /// Integrates cross sections and Mueller scattering matrix elements over
-    /// the grain-size grid at a single wavelength index `ilam`.
+    /// the grain sizes `sizes` at a single wavelength index `ilam`.
     ///
     /// Dispatches to the configured [`ScatteringMethod`] (Lorenz-Mie, DHS with
-    /// automatic Mie fallback, MMF, or analytical Rayleigh-limit CDE), converts
-    /// integrated cross sections to mass opacities
-    /// $\kappa = 10^{4} C / M$ ($\mathrm{cm^{2}\thinspace g^{-1}}$), applies
-    /// optional forward-peak chopping (`chop_angle`), computes
-    /// $g = \langle \cos\theta \rangle$ as the $C_{\mathrm{sca}}$-weighted mean of the
-    /// per-grain values (or from the chopped $F_{11}$ when `chop_angle` is set),
-    /// and zeroes untrusted MMF scattering matrices unless
-    /// `keep_approximate_scattering` is set.
-    fn over_wavelengths(&self, ilam: usize, kps: &KappaState) -> Result<KappaResult, KappaError> {
+    /// automatic Mie fallback, MMF, or analytical Rayleigh-limit CDE).
+    fn sum_over_sizes(
+        &self,
+        ilam: usize,
+        kps: &KappaState,
+        sizes: std::ops::Range<usize>,
+    ) -> Result<GrainSums, KappaError> {
         let qabsdqext_min = 1e-4;
         let wavelength = self.wavelengths[ilam];
         let wvno = 2.0 * PI / wavelength;
@@ -1764,7 +1769,7 @@ impl PreparedModel {
             }
         };
 
-        for is in 0..kps.ns {
+        for is in sizes {
             let r1 = kps.r[is];
             match self.config.method {
                 ScatteringMethod::Mie { .. } => {
@@ -2055,6 +2060,68 @@ impl PreparedModel {
             }
         }
 
+        Ok(GrainSums {
+            f11,
+            f12,
+            f22,
+            f33,
+            f34,
+            f44,
+            csca,
+            g_csca,
+            cabs,
+            cext,
+            smat_nbad,
+            mass,
+            vol,
+        })
+    }
+
+    /// Opacities and scattering matrix at wavelength `ilam`.
+    ///
+    /// Grain sizes are evaluated in parallel and their contributions summed in
+    /// size order, so the result does not depend on the number of threads. A
+    /// single costly wavelength can then use every core.
+    fn over_wavelengths(&self, ilam: usize, kps: &KappaState) -> Result<KappaResult, KappaError> {
+        let sums = if matches!(self.config.method, ScatteringMethod::Cde) {
+            self.sum_over_sizes(ilam, kps, 0..kps.ns)?
+        } else {
+            let per_size = (0..kps.ns)
+                .into_par_iter()
+                .map(|is| self.sum_over_sizes(ilam, kps, is..is + 1))
+                .collect::<Result<Vec<GrainSums>, KappaError>>()?;
+            GrainSums::total(per_size, self.config.n_angles)
+        };
+        Ok(self.finish_wavelength(sums))
+    }
+
+    /// Normalizes the summed grain contributions into opacities and a scattering matrix.
+    ///
+    /// Converts integrated cross sections to mass opacities
+    /// $\kappa = 10^{4} C / M$ ($\mathrm{cm^{2}\thinspace g^{-1}}$), applies
+    /// optional forward-peak chopping (`chop_angle`), computes
+    /// $g = \langle \cos\theta \rangle$ as the $C_{\mathrm{sca}}$-weighted mean of the
+    /// per-grain values (or from the chopped $F_{11}$ when `chop_angle` is set),
+    /// and zeroes untrusted MMF scattering matrices unless
+    /// `keep_approximate_scattering` is set.
+    fn finish_wavelength(&self, sums: GrainSums) -> KappaResult {
+        let nang = self.config.n_angles;
+        let nangf = nang as f64;
+        let GrainSums {
+            mut f11,
+            mut f12,
+            mut f22,
+            mut f33,
+            mut f34,
+            mut f44,
+            csca,
+            g_csca,
+            cabs,
+            cext,
+            smat_nbad,
+            mass,
+            vol,
+        } = sums;
         let mut k_ext = 1e4 * cext / mass;
         let mut k_sca = 1e4 * csca / mass;
         let k_abs = 1e4 * cabs / mass;
@@ -2137,7 +2204,7 @@ impl PreparedModel {
             f44.fill(0.0);
         }
 
-        Ok(KappaResult {
+        KappaResult {
             mueller: Mueller {
                 f11,
                 f12,
@@ -2153,7 +2220,7 @@ impl PreparedModel {
             k_abs,
             g,
             trust,
-        })
+        }
     }
 
     /// Creates `self.config.outdir` if absent and opens a fresh writable file
@@ -2671,6 +2738,60 @@ struct KappaState<'a> {
     wf: &'a RVector,
     /// Forward-hemisphere angle cosines $\cos\theta_{j}$ for DHS.
     mu: &'a RVector,
+}
+
+/// Contributions of a range of grain sizes at one wavelength, before normalization.
+struct GrainSums {
+    f11: RVector,
+    f12: RVector,
+    f22: RVector,
+    f33: RVector,
+    f34: RVector,
+    f44: RVector,
+    csca: f64,
+    g_csca: f64,
+    cabs: f64,
+    cext: f64,
+    smat_nbad: usize,
+    mass: f64,
+    vol: f64,
+}
+
+impl GrainSums {
+    /// Sums the parts in their given order.
+    fn total(parts: Vec<GrainSums>, nang: usize) -> GrainSums {
+        let mut t = GrainSums {
+            f11: RVector::zeros(nang),
+            f12: RVector::zeros(nang),
+            f22: RVector::zeros(nang),
+            f33: RVector::zeros(nang),
+            f34: RVector::zeros(nang),
+            f44: RVector::zeros(nang),
+            csca: 0.0,
+            g_csca: 0.0,
+            cabs: 0.0,
+            cext: 0.0,
+            smat_nbad: 0,
+            mass: 0.0,
+            vol: 0.0,
+        };
+        for p in parts {
+            t.f11 += &p.f11;
+            t.f12 += &p.f12;
+            t.f22 += &p.f22;
+            t.f33 += &p.f33;
+            t.f34 += &p.f34;
+            t.f44 += &p.f44;
+            t.csca += p.csca;
+            t.g_csca += p.g_csca;
+            t.cabs += p.cabs;
+            t.cext += p.cext;
+            t.smat_nbad += p.smat_nbad;
+            t.mass += p.mass;
+            t.vol += p.vol;
+        }
+        t
+    }
 }
 
 /// Six independent elements of the normalized Mueller scattering matrix for
