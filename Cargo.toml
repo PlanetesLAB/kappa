@@ -11,9 +11,10 @@ colored = { version = "3.1.1", optional = true }
 ndarray = "0.17.2"
 num-complex = "0.4.6"
 rayon = "1.12.0"
-planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.13.0", features = [
+planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.14.0", features = [
     "complex",
     "special",
+    "time",
 ] }
 serde = { version = "1.0.229", features = ["derive"], optional = true }
 statrs = { version = "0.19.1", default-features = false }
