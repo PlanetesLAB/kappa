@@ -2,6 +2,18 @@
 
 All notable changes to `kappa` are documented in this file.
 
+## [1.6.2] - 2026-12-11
+
+### Changed
+
+- Pin `planetes-ext` to `v1.15.1`.
+
+## [1.6.1] - 2026-12-08
+
+### Changed
+
+- Pin `planetes-ext` to `v1.14.0`.
+
 ## [1.6.0] - 2026-12-06
 
 ### Added

@@ -1,6 +1,6 @@
 [package]
 name = "kappa"
-version = "1.6.1"
+version = "1.6.2"
 edition = "2024"
 documentation = "https://docs.planeteslab.org/kappa/"
 
@@ -11,16 +11,16 @@ colored = { version = "3.1.1", optional = true }
 ndarray = "0.17.2"
 num-complex = "0.4.6"
 rayon = "1.12.0"
-planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.14.0", features = [
+planetes-ext = { git = "https://github.com/PlanetesLAB/planetes-ext", tag = "v1.15.1", features = [
     "complex",
     "special",
     "time",
 ] }
-serde = { version = "1.0.229", features = ["derive"], optional = true }
+serde = { version = "1.0.230", features = ["derive"], optional = true }
 statrs = { version = "0.19.1", default-features = false }
 
 [dev-dependencies]
-approx = "0.5.1"
+approx = "0.7.0"
 
 [features]
 default = ["cli"]
