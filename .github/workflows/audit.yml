@@ -1,0 +1,15 @@
+name: audit
+
+on:
+  schedule:
+    - cron: "0 9 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    uses: PlanetesLAB/release-workflows/.github/workflows/audit.yml@v1
+    secrets:
+      DEPS_TOKEN: ${{ secrets.DEPS_TOKEN }}

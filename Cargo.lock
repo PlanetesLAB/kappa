@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "kappa"
-version = "1.6.2"
+version = "1.6.3"
 dependencies = [
  "anyhow",
  "approx 0.7.0",
@@ -333,8 +333,8 @@ checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "planetes-ext"
-version = "1.15.1"
-source = "git+https://github.com/PlanetesLAB/planetes-ext?tag=v1.15.1#362579a14d8c8c4538cd2cdb8e42e8ec8e984ab6"
+version = "1.15.2"
+source = "git+https://github.com/PlanetesLAB/planetes-ext?tag=v1.15.2#398501e64b7957798b6734df1cd026d676fe48f2"
 dependencies = [
  "codata",
  "jiff",

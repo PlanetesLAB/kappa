@@ -2,6 +2,13 @@
 
 All notable changes to `kappa` are documented in this file.
 
+## [1.6.3] - 2026-12-18
+
+### Changed
+
+- Pin `planetes-ext` to `v1.15.2`.
+- Added `cargo-deny` supply-chain configuration (`deny.toml`), a 28-day Cargo dependency cooldown (`.cargo/config.toml`), weekly scheduled audit workflow, `license = "MIT"`, and `publish = false`.
+
 ## [1.6.2] - 2026-12-11
 
 ### Changed
