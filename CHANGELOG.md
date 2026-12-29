@@ -2,6 +2,17 @@
 
 All notable changes to `kappa` are documented in this file.
 
+## [1.6.4] - 2026-12-29
+
+### Fixed
+
+- **Sparse scattering matrix selection (`opac`):** `compute_sparse_indices` now uses the local grid step overlapping each requested wavelength range rather than assuming a uniform logarithmic grid, and applies the $1.0001$ boundary margin in the widening direction so wavelengths at grid midpoints are not missed.
+- **Weak absorption in Mie (`opac`):** Lowered the $Q_{\mathrm{abs}} / Q_{\mathrm{ext}}$ floor to $10^{-12}$ for Lorenz-Mie and DHS fallback-to-Mie paths so nearly transparent grains are no longer artificially inflated to $10^{-4}$ of extinction. DHS keeps the $10^{-4}$ floor and prints a single one-line warning per run when it triggers (unless `quiet` is set).
+
+### Added
+
+- **Extrapolation warning (`opac`):** `PreparedModel::from_config` prints a one-line warning per material (unless `quiet` is set) when long-wavelength optical-constant extrapolation extends beyond $1.1\,\lambda_{\mathrm{data,max}}$ with an extreme power-law slope ($|\mathrm{slope}_{n}| > 1$, $\mathrm{slope}_{k} > 1$, or $\mathrm{slope}_{k} < -5$).
+
 ## [1.6.3] - 2026-12-18
 
 ### Changed
