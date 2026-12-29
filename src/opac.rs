@@ -1338,53 +1338,65 @@ impl PreparedModel {
 
         // Effective medium mixing (Bruggeman within core/mantle, Maxwell-Garnett core+mantle)
         let n_mantle = mantle_vfracs.len();
-        let mut n_blend = RVector::zeros(nlam);
-        let mut k_blend = RVector::zeros(nlam);
-        let mut core_buf = vec![Complex64::new(0.0, 0.0); n_core];
-        let mut mantle_buf = vec![Complex64::new(0.0, 0.0); n_mantle];
-        let mut bruggeman_warned = false;
+        let bruggeman_warned = AtomicBool::new(false);
+        let blended: Vec<(f64, f64)> = (0..nlam)
+            .into_par_iter()
+            .map_init(
+                || {
+                    (
+                        vec![Complex64::new(0.0, 0.0); n_core],
+                        vec![Complex64::new(0.0, 0.0); n_mantle],
+                    )
+                },
+                |(core_buf, mantle_buf), il| {
+                    let mut m_eff = if n_core == 1 && config.core_porosity == 0.0 {
+                        Complex::new(mat_re[0][il], mat_im[0][il])
+                    } else {
+                        for im in 0..n_core {
+                            core_buf[im] = Complex::new(mat_re[im][il], mat_im[im][il]);
+                        }
+                        let (m_out, converged) = bruggeman_blend(&core_vfracs, core_buf)?;
+                        if !converged
+                            && !config.quiet
+                            && !bruggeman_warned.swap(true, AtomicOrdering::Relaxed)
+                        {
+                            eprintln!(
+                                "Warning: bruggeman: blend not converged (further occurrences not reported)"
+                            );
+                        }
+                        m_out
+                    };
 
-        for il in 0..nlam {
-            let mut m_eff = if n_core == 1 && config.core_porosity == 0.0 {
-                Complex::new(mat_re[0][il], mat_im[0][il])
-            } else {
-                for im in 0..n_core {
-                    core_buf[im] = Complex::new(mat_re[im][il], mat_im[im][il]);
-                }
-                let (m_out, converged) = bruggeman_blend(&core_vfracs, &core_buf)?;
-                if !converged && !bruggeman_warned && !config.quiet {
-                    eprintln!(
-                        "Warning: bruggeman: blend not converged (further occurrences not reported)"
-                    );
-                    bruggeman_warned = true;
-                }
-                m_out
-            };
-
-            if has_mantle {
-                let m_mantle = if n_mantle == 1 && config.mantle_porosity == 0.0 {
-                    Complex::new(mat_re[n_core][il], mat_im[n_core][il])
-                } else {
-                    for im in 0..n_mantle {
-                        mantle_buf[im] =
-                            Complex::new(mat_re[im + n_core][il], mat_im[im + n_core][il]);
+                    if has_mantle {
+                        let m_mantle = if n_mantle == 1 && config.mantle_porosity == 0.0 {
+                            Complex::new(mat_re[n_core][il], mat_im[n_core][il])
+                        } else {
+                            for im in 0..n_mantle {
+                                mantle_buf[im] =
+                                    Complex::new(mat_re[im + n_core][il], mat_im[im + n_core][il]);
+                            }
+                            let (m_out, converged) = bruggeman_blend(&mantle_vfracs, mantle_buf)?;
+                            if !converged
+                                && !config.quiet
+                                && !bruggeman_warned.swap(true, AtomicOrdering::Relaxed)
+                            {
+                                eprintln!(
+                                    "Warning: bruggeman: blend not converged (further occurrences not reported)"
+                                );
+                            }
+                            m_out
+                        };
+                        let (re_mg, im_mg) = maxwell_garnet_blend(m_eff, m_mantle, mantle_vol_frac);
+                        m_eff = Complex::new(re_mg, im_mg);
                     }
-                    let (m_out, converged) = bruggeman_blend(&mantle_vfracs, &mantle_buf)?;
-                    if !converged && !bruggeman_warned && !config.quiet {
-                        eprintln!(
-                            "Warning: bruggeman: blend not converged (further occurrences not reported)"
-                        );
-                        bruggeman_warned = true;
-                    }
-                    m_out
-                };
-                let (re_mg, im_mg) = maxwell_garnet_blend(m_eff, m_mantle, mantle_vol_frac);
-                m_eff = Complex::new(re_mg, im_mg);
-            }
 
-            n_blend[il] = m_eff.re;
-            k_blend[il] = m_eff.im;
-        }
+                    Ok::<(f64, f64), KappaError>((m_eff.re, m_eff.im))
+                },
+            )
+            .collect::<Result<Vec<(f64, f64)>, KappaError>>()?;
+
+        let mut n_blend = RVector::from_iter(blended.iter().map(|&(n, _)| n));
+        let mut k_blend = RVector::from_iter(blended.iter().map(|&(_, k)| k));
 
         if auto_grid {
             let keep = select_auto_wavelengths(&wavelengths, &n_blend, &k_blend, config.quiet);
@@ -2910,41 +2922,45 @@ fn select_auto_wavelengths(
 
     let mut tol = 0.05_f64;
     let mut keep = vec![false; nlam];
+    let mut stack = Vec::new();
     loop {
         keep.fill(false);
         keep[0] = true;
         keep[nlam - 1] = true;
         let log_tol = (1.0 + tol).ln();
-        let mut done = false;
 
-        while !done {
-            done = true;
-            let mut i1 = 0;
-            for i2 in 1..nlam {
-                if !keep[i2] {
-                    continue;
-                }
-                let dx = x[i2] - x[i1];
-                let mut errmax = 0.0;
-                let mut iworst = i1;
-                for il in (i1 + 1)..i2 {
-                    let w = (x[il] - x[i1]) / dx;
-                    for y in ys {
-                        let err = (y[il] - (1.0 - w) * y[i1] - w * y[i2]).abs();
-                        if err > errmax {
-                            errmax = err;
-                            iworst = il;
-                        }
+        // Subdivide each interval once on a worklist instead of rescanning
+        // already-converged intervals.
+        stack.clear();
+        stack.push((0_usize, nlam - 1));
+        while let Some((i1, i2)) = stack.pop() {
+            if i2 <= i1 + 1 {
+                continue;
+            }
+            let dx = x[i2] - x[i1];
+            let mut errmax = 0.0;
+            let mut iworst = i1;
+            for il in (i1 + 1)..i2 {
+                let w = (x[il] - x[i1]) / dx;
+                for y in ys {
+                    let err = (y[il] - (1.0 - w) * y[i1] - w * y[i2]).abs();
+                    if err > errmax {
+                        errmax = err;
+                        iworst = il;
                     }
                 }
-                if errmax > log_tol {
-                    keep[iworst] = true;
-                    done = false;
-                } else if dx > STEP_MAX && i2 - i1 > 1 {
-                    keep[usize::midpoint(i1, i2)] = true;
-                    done = false;
-                }
-                i1 = i2;
+            }
+            let split = if errmax > log_tol {
+                Some(iworst)
+            } else if dx > STEP_MAX {
+                Some(usize::midpoint(i1, i2))
+            } else {
+                None
+            };
+            if let Some(mid) = split {
+                keep[mid] = true;
+                stack.push((mid, i2));
+                stack.push((i1, mid));
             }
         }
 
@@ -3277,20 +3293,27 @@ fn bruggeman_blend(abun: &[f64], e_in: &[Complex64]) -> Result<(Complex64, bool)
         }
     }
 
+    let mut eps_in = [Complex64::new(0.0, 0.0); MAX_MATERIALS];
+    for (dst, &e_in_j) in eps_in.iter_mut().zip(e_in.iter()) {
+        *dst = e_in_j * e_in_j;
+    }
+    let eps_slice = &eps_in[..e_in.len()];
+
     let mut mm = mvac;
     let mut tot = Complex::new(0.0, 0.0);
     let mut me = Complex::new(0.0, 0.0);
     for _ in 0..100 {
-        tot = ((mvac.powi(2) - mm.powi(2)) / (mvac.powi(2) + 2.0 * mm.powi(2))) * abunvac;
-        tot += e_in
-            .iter()
-            .zip(abun.iter())
-            .map(|(&e_in_j, &abun_j)| {
-                ((e_in_j.powi(2) - mm.powi(2)) / (e_in_j.powi(2) + 2.0 * mm.powi(2))) * abun_j
-            })
-            .sum::<Complex64>();
+        let mm2 = mm * mm;
+        let two_mm2 = 2.0 * mm2;
+        tot = ((1.0 - mm2) / (1.0 + two_mm2)) * abunvac;
+        for (&eps_j, &abun_j) in eps_slice.iter().zip(abun.iter()) {
+            tot += ((eps_j - mm2) / (eps_j + two_mm2)) * abun_j;
+        }
 
         me = mm * ((2.0 * tot + 1.0) / (1.0 - tot)).sqrt();
+        if me == mm {
+            break;
+        }
         mm = me;
     }
     let converged = tot.abs() / mm.abs() <= 1e-6;
