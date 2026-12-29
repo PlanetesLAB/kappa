@@ -56,6 +56,9 @@ use crate::fractal::{FractalCutoff, FractalGeometry, FractalSolver};
 use crate::io::read_lnk_file;
 use crate::mie::MieConfig;
 use crate::mie::de_rooij_1984;
+use crate::spheroid::SpheroidConfig;
+use crate::spheroid::SpheroidRegime;
+use crate::spheroid::random_orientation;
 use crate::utils::regrid_lnk_data;
 
 /// Maximum number of material components permitted in a single grain mixture.
@@ -91,6 +94,11 @@ const fn default_size_limit() -> f64 {
 #[cfg(feature = "serde")]
 const fn default_dhs_size_limit() -> f64 {
     1e4
+}
+
+#[cfg(feature = "serde")]
+const fn default_spheroid_size_limit() -> f64 {
+    10.0
 }
 
 /// Structured error type for `kappa` configuration, material lookup, I/O, and scattering solvers.
@@ -576,6 +584,19 @@ pub enum ScatteringMethod {
     /// ([Bohren & Huffman 1983](https://ui.adsabs.harvard.edu/abs/1983asls.book.....B/abstract),
     /// Ch. 12) paired with the exact Rayleigh scattering matrix.
     Cde,
+    /// Randomly oriented homogeneous spheroids with axis ratio $b / a$
+    /// ($> 1$ oblate, $< 1$ prolate) computed with the T-matrix method
+    /// ([Mishchenko & Travis 1998](https://ui.adsabs.harvard.edu/abs/1998JQSRT..60..309M/abstract)),
+    /// using the dipole limit for $x |m| < 0.01$ and a surface-area-scaled
+    /// equivalent Mie sphere above `size_limit`.
+    Spheroid {
+        /// Spheroid axis ratio $b / a > 0$, where $a$ is the symmetry axis.
+        axis_ratio: f64,
+        /// Maximum size parameter $x$ attempted with the T-matrix solver
+        /// (default $10$).
+        #[cfg_attr(feature = "serde", serde(default = "default_spheroid_size_limit"))]
+        size_limit: f64,
+    },
 }
 
 impl Default for ScatteringMethod {
@@ -611,6 +632,16 @@ impl ScatteringMethod {
             structure,
             prefactor: None,
             keep_approximate_scattering: false,
+        }
+    }
+
+    /// Returns [`ScatteringMethod::Spheroid`] with axis ratio `axis_ratio`
+    /// ($b / a$) and default T-matrix `size_limit = 10.0`.
+    #[must_use]
+    pub const fn spheroid(axis_ratio: f64) -> Self {
+        Self::Spheroid {
+            axis_ratio,
+            size_limit: 10.0,
         }
     }
 }
@@ -1110,6 +1141,21 @@ impl PreparedModel {
             ScatteringMethod::Cde => {
                 if lmin <= 2.0 * PI * amax && !config.quiet {
                     eprintln!("Warning: CDE requires Rayleigh limit!");
+                }
+            }
+            ScatteringMethod::Spheroid {
+                axis_ratio,
+                size_limit,
+            } => {
+                if axis_ratio <= 0.0 || !axis_ratio.is_finite() {
+                    return Err(KappaError::InvalidConfig(
+                        "spheroid axis_ratio must be finite and positive".into(),
+                    ));
+                }
+                if size_limit <= 0.0 || !size_limit.is_finite() {
+                    return Err(KappaError::InvalidConfig(
+                        "spheroid size_limit must be finite and positive".into(),
+                    ));
                 }
             }
         }
@@ -2149,6 +2195,51 @@ impl PreparedModel {
                         }
                     }
                 }
+                ScatteringMethod::Spheroid {
+                    axis_ratio,
+                    size_limit,
+                } => {
+                    let sph = random_orientation(&SpheroidConfig {
+                        radius: r1,
+                        wavelength,
+                        refractive_index: Complex::new(self.n_blend[ilam], self.k_blend[ilam]),
+                        axis_ratio,
+                        size_limit,
+                        n_angles: nang,
+                    })?;
+                    let mut ext_sph = sph.c_ext;
+                    let scat_sph = sph.c_sca;
+                    let is_tmatrix = sph.regime == SpheroidRegime::TMatrix;
+                    let qmin = if is_tmatrix {
+                        QABS_QEXT_MIN_DHS
+                    } else {
+                        QABS_QEXT_MIN_MIE
+                    };
+                    let mut abs_sph = ext_sph - scat_sph;
+                    if abs_sph < ext_sph * qmin {
+                        abs_sph = ext_sph * qmin;
+                        ext_sph = abs_sph + scat_sph;
+                        if is_tmatrix {
+                            clamped_dhs = true;
+                        }
+                    }
+                    let weight = kps.nr[is];
+                    for j in 0..nang {
+                        f11[j] += weight * sph.f11[j] * scat_sph;
+                        f12[j] += weight * sph.f12[j] * scat_sph;
+                        f22[j] += weight * sph.f22[j] * scat_sph;
+                        f33[j] += weight * sph.f33[j] * scat_sph;
+                        f34[j] += weight * sph.f34[j] * scat_sph;
+                        f44[j] += weight * sph.f44[j] * scat_sph;
+                    }
+                    cext += weight * ext_sph;
+                    csca += weight * scat_sph;
+                    g_csca += weight * scat_sph * sph.g;
+                    cabs += weight * abs_sph;
+                    let v_grain = 4.0 * PI * r1.powi(3) / 3.0;
+                    mass += weight * self.rho_av * v_grain;
+                    vol += weight * v_grain;
+                }
             }
         }
 
@@ -2156,8 +2247,12 @@ impl PreparedModel {
             && !self.config.quiet
             && !kps.weak_abs_warned.swap(true, AtomicOrdering::Relaxed)
         {
+            let method_name = match self.config.method {
+                ScatteringMethod::Spheroid { .. } => "T-matrix",
+                _ => "DHS",
+            };
             eprintln!(
-                "Warning: absorption below 1e-4 of extinction clamped in DHS (use Mie for weakly absorbing compact spheres; further occurrences not reported)"
+                "Warning: absorption below 1e-4 of extinction clamped in {method_name} (use Mie for weakly absorbing compact spheres; further occurrences not reported)"
             );
         }
 
@@ -2501,6 +2596,9 @@ impl PreparedModel {
             }
             ScatteringMethod::Dhs { fmax, .. } => {
                 writeln!(writer, "{cc} Method:   DHS  fmax={fmax:7.3}")?;
+            }
+            ScatteringMethod::Spheroid { axis_ratio, .. } => {
+                writeln!(writer, "{cc} Method:   SPH  b/a={axis_ratio:8.3}")?;
             }
         }
         writeln!(writer, "{cc} Parameters:")?;
@@ -3700,5 +3798,29 @@ mod tests {
         let prepared_single = single.prepare().unwrap();
         assert_eq!(prepared_single.wavelengths().len(), 1);
         assert_relative_eq!(prepared_single.wavelengths()[0], 5.0, max_relative = 1e-12);
+    }
+
+    #[test]
+    fn spheroid_pipeline_and_validation() {
+        let mut cfg = KappaConfig::diana();
+        cfg.size_distribution = SizeDistribution::PowerLaw {
+            min: 0.05,
+            max: 3.0,
+            slope: 3.5,
+            bins: Some(12),
+        };
+        cfg.wavelengths = WavelengthGrid::Single { wavelength: 1.0 };
+        cfg.method = ScatteringMethod::spheroid(1.0001);
+        cfg.quiet = true;
+        let p_sph = cfg.compute().unwrap();
+
+        cfg.method = ScatteringMethod::mie();
+        let p_mie = cfg.compute().unwrap();
+        assert_relative_eq!(p_sph.k_abs[0], p_mie.k_abs[0], max_relative = 1e-3);
+        assert_relative_eq!(p_sph.k_sca[0], p_mie.k_sca[0], max_relative = 1e-3);
+        assert_relative_eq!(p_sph.g[0], p_mie.g[0], max_relative = 1e-3);
+
+        cfg.method = ScatteringMethod::spheroid(0.0);
+        assert!(matches!(cfg.prepare(), Err(KappaError::InvalidConfig(_))));
     }
 }

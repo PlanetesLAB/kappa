@@ -42,6 +42,9 @@
 //!   shape distribution
 //!   ([Bohren & Huffman 1983](https://ui.adsabs.harvard.edu/abs/1983asls.book.....B/abstract),
 //!   Ch. 12) paired with the exact Rayleigh phase matrix.
+//! - **Randomly oriented spheroids:** T-matrix scattering
+//!   ([Mishchenko & Travis 1998](https://ui.adsabs.harvard.edu/abs/1998JQSRT..60..309M/abstract))
+//!   with dipole-limit and surface-area-scaled equivalent-sphere regimes.
 //!
 //! Multi-component core and mantle mixtures are blended with the
 //! [Bruggeman (1935)](https://ui.adsabs.harvard.edu/abs/1935AnP...416..636B/abstract)
@@ -121,6 +124,8 @@
 //!   and ASCII/RADMC-3D writers.
 //! - [`mie`]: Lorenz-Mie solver ([`mie::de_rooij_1984`]).
 //! - [`dhs`]: Concentric core-shell sphere solver ([`dhs::toon_ackerman_1981`]).
+//! - [`spheroid`]: Randomly oriented spheroid T-matrix solver
+//!   ([`spheroid::random_orientation`]).
 //! - [`fractal`]: Rayleigh-Gans-Debye (RGD), Mean Field, and Modified Mean
 //!   Field aggregate scattering ([`fractal::mean_scattering`]).
 //! - [`geofractal`]: Aggregate geometric cross-section models

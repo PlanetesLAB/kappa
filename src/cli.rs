@@ -58,6 +58,8 @@ pub enum MethodArg {
     Mmf,
     /// Continuous Distribution of Ellipsoids (CDE) in the Rayleigh limit.
     Cde,
+    /// Randomly oriented spheroids via the T-matrix method (Mishchenko & Travis 1998).
+    Spheroid,
 }
 
 /// Subcommands supported by the `kappa` executable.
@@ -301,6 +303,22 @@ pub struct Cli {
     #[arg(long = "mmf-ss", help_heading = "Scattering Method")]
     pub mmf_ss: bool,
 
+    /// Spheroid axis ratio b/a (> 1 oblate, < 1 prolate; accepts decimals like `1.4` or fractions like `3/2`).
+    #[arg(
+        long = "axis-ratio",
+        value_name = "B/A",
+        help_heading = "Scattering Method"
+    )]
+    pub axis_ratio: Option<String>,
+
+    /// Maximum size parameter attempted with the T-matrix solver for spheroids.
+    #[arg(
+        long = "xlim-spheroid",
+        default_value_t = 10.0,
+        help_heading = "Scattering Method"
+    )]
+    pub xlim_spheroid: f64,
+
     // ---- Output ----
     /// Number of angular bins (must be even and >= 2).
     #[arg(long, default_value_t = 180, help_heading = "Output")]
@@ -506,6 +524,18 @@ impl Cli {
                 }
             }
             MethodArg::Cde => ScatteringMethod::Cde,
+            MethodArg::Spheroid => {
+                let spec = self.axis_ratio.as_deref().ok_or_else(|| {
+                    KappaError::InvalidConfig(
+                        "`--axis-ratio` is required when `--method spheroid` is selected".into(),
+                    )
+                })?;
+                let axis_ratio = parse_axis_ratio(spec)?;
+                ScatteringMethod::Spheroid {
+                    axis_ratio,
+                    size_limit: self.xlim_spheroid,
+                }
+            }
         };
 
         // Angular grid & output
@@ -605,6 +635,39 @@ fn parse_material_spec(spec: &str, kind: MaterialKind) -> Result<Option<Material
     } else {
         Err(KappaError::UnknownMaterial(target.to_string()))
     }
+}
+
+/// Parses a spheroid axis ratio `B/A` given as a decimal (e.g. `1.4`) or a
+/// fraction (e.g. `3/2`).
+///
+/// # Errors
+/// Returns [`KappaError::InvalidConfig`] if the value cannot be parsed or is
+/// non-positive.
+fn parse_axis_ratio(spec: &str) -> Result<f64, KappaError> {
+    let val = if let Some((num, den)) = spec.split_once('/') {
+        let a = num.parse::<f64>().map_err(|_| {
+            KappaError::InvalidConfig(format!("invalid numerator in `--axis-ratio`: `{spec}`"))
+        })?;
+        let b = den.parse::<f64>().map_err(|_| {
+            KappaError::InvalidConfig(format!("invalid denominator in `--axis-ratio`: `{spec}`"))
+        })?;
+        if b == 0.0 {
+            return Err(KappaError::InvalidConfig(format!(
+                "zero denominator in `--axis-ratio`: `{spec}`"
+            )));
+        }
+        a / b
+    } else {
+        spec.parse::<f64>().map_err(|_| {
+            KappaError::InvalidConfig(format!("invalid `--axis-ratio`: `{spec}`"))
+        })?
+    };
+    if val <= 0.0 || !val.is_finite() {
+        return Err(KappaError::InvalidConfig(format!(
+            "`--axis-ratio` must be finite and positive, got `{spec}`"
+        )));
+    }
+    Ok(val)
 }
 
 /// Parses a `MEAN:SIGMA` pair for `--log-normal` or `--normal`.
@@ -828,5 +891,27 @@ mod tests {
                 max: 15.3
             }
         );
+
+        let sph = Cli::try_parse_from([
+            "kappa",
+            "--method",
+            "spheroid",
+            "--axis-ratio",
+            "3/2",
+            "--xlim-spheroid",
+            "12.0",
+        ])
+        .unwrap();
+        let cfg_sph = sph.into_config().unwrap();
+        assert!(matches!(
+            cfg_sph.method,
+            ScatteringMethod::Spheroid {
+                axis_ratio,
+                size_limit
+            } if (axis_ratio - 1.5).abs() < 1e-12 && (size_limit - 12.0).abs() < 1e-12
+        ));
+
+        let sph_missing = Cli::try_parse_from(["kappa", "--method", "spheroid"]).unwrap();
+        assert!(sph_missing.into_config().is_err());
     }
 }
