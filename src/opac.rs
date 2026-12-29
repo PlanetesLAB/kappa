@@ -1128,6 +1128,15 @@ impl PreparedModel {
                 MaterialSource::Builtin(key) => {
                     let comp = try_get_lnk_data(key)
                         .ok_or_else(|| KappaError::UnknownMaterial(key.clone()))?;
+                    if !config.quiet
+                        && let Some((last_l, slope_n, slope_k)) =
+                            extreme_extrapolation_slopes(comp.wavelengths, comp.n, comp.k, lmax)
+                    {
+                        eprintln!(
+                            "Warning: `{}` extrapolated beyond {last_l:.4e} um with extreme power-law slopes ({slope_n:.3} for n, {slope_k:.3} for k)",
+                            material.source.label()
+                        );
+                    }
                     let (re, im) =
                         regrid_lnk_data(comp.wavelengths, comp.n, comp.k, &wavelengths, true);
                     (re, im, comp.rho)
@@ -1138,6 +1147,15 @@ impl PreparedModel {
                     let l0 = comp.wavelengths.to_vec();
                     let n0 = comp.n.to_vec();
                     let k0 = comp.k.to_vec();
+                    if !config.quiet
+                        && let Some((last_l, slope_n, slope_k)) =
+                            extreme_extrapolation_slopes(&l0, &n0, &k0, lmax)
+                    {
+                        eprintln!(
+                            "Warning: `{}` extrapolated beyond {last_l:.4e} um with extreme power-law slopes ({slope_n:.3} for n, {slope_k:.3} for k)",
+                            material.source.label()
+                        );
+                    }
                     let (re, im) = regrid_lnk_data(&l0, &n0, &k0, &wavelengths, true);
                     (re, im, comp.rho)
                 }
@@ -2704,6 +2722,34 @@ impl PreparedModel {
     }
 }
 
+/// Returns `(last_lambda, slope_n, slope_k)` when long-wavelength log-log
+/// extrapolation extends more than 10% beyond the data with an extreme
+/// power-law slope ($|\mathrm{slope}_n| > 1$, $\mathrm{slope}_k > 1$, or
+/// $\mathrm{slope}_k < -5$).
+fn extreme_extrapolation_slopes(
+    l0: &[f64],
+    n0: &[f64],
+    k0: &[f64],
+    lmax: f64,
+) -> Option<(f64, f64, f64)> {
+    let n = l0.len();
+    if n < 2 {
+        return None;
+    }
+    let last_l = l0[n - 1];
+    if lmax <= 1.1 * last_l {
+        return None;
+    }
+    let dlog_l = (last_l / l0[n - 2]).log10();
+    let slope_n = (n0[n - 1] / n0[n - 2]).log10() / dlog_l;
+    let slope_k = (k0[n - 1] / k0[n - 2]).log10() / dlog_l;
+    if slope_n.abs() > 1.0 || slope_k > 1.0 || slope_k < -5.0 {
+        Some((last_l, slope_n, slope_k))
+    } else {
+        None
+    }
+}
+
 /// Computes the set of wavelength indices to include in sparse scattering
 /// matrix output from user-specified wavelength intervals `ranges`
 /// ($\mu\mathrm{m}$).
@@ -3461,5 +3507,20 @@ mod tests {
         cfg.method = ScatteringMethod::dhs(0.8);
         let p_dhs = cfg.compute().unwrap();
         assert!(p_dhs.k_abs[0] / p_dhs.k_ext[0] >= 1e-4 - 1e-12);
+    }
+
+    #[test]
+    fn extreme_extrapolation_slopes_detected() {
+        let l0 = [1.0, 10.0];
+        let n_ok = [1.5, 1.6];
+        let k_ok = [1e-2, 1e-3];
+        // Mild slopes or small extrapolation beyond data do not trigger.
+        assert!(super::extreme_extrapolation_slopes(&l0, &n_ok, &k_ok, 100.0).is_none());
+        assert!(super::extreme_extrapolation_slopes(&l0, &[1.0, 20.0], &k_ok, 10.5).is_none());
+
+        // Extreme n slope (> 1), positive k slope (> 1), and steep negative k slope (< -5).
+        assert!(super::extreme_extrapolation_slopes(&l0, &[1.0, 20.0], &k_ok, 100.0).is_some());
+        assert!(super::extreme_extrapolation_slopes(&l0, &n_ok, &[1e-3, 1e-1], 100.0).is_some());
+        assert!(super::extreme_extrapolation_slopes(&l0, &n_ok, &[1e-1, 1e-7], 100.0).is_some());
     }
 }
