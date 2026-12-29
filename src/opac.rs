@@ -36,6 +36,8 @@ use std::fs::File;
 use std::io::BufWriter;
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering as AtomicOrdering;
 
 use num_complex::ComplexFloat;
 use num_complex::{Complex, Complex64};
@@ -58,6 +60,13 @@ use crate::utils::regrid_lnk_data;
 
 /// Maximum number of material components permitted in a single grain mixture.
 const MAX_MATERIALS: usize = 20;
+
+/// Lower $Q_{\mathrm{abs}}/Q_{\mathrm{ext}}$ floor for DHS, where numerical
+/// cancellation in the concentric-sphere solver can yield negative absorption.
+const QABS_QEXT_MIN_DHS: f64 = 1e-4;
+
+/// Lower $Q_{\mathrm{abs}}/Q_{\mathrm{ext}}$ floor for Lorenz-Mie spheres.
+const QABS_QEXT_MIN_MIE: f64 = 1e-12;
 
 #[cfg(feature = "serde")]
 const fn default_slope() -> f64 {
@@ -1343,7 +1352,8 @@ impl PreparedModel {
     /// # Errors
     /// Returns [`KappaError`] if size-grid construction or any scattering solver fails.
     pub fn compute(&self) -> Result<Particle, KappaError> {
-        self.compute_range(self.amin, self.amax, self.na, false)
+        let weak_abs_warned = AtomicBool::new(false);
+        self.compute_range(self.amin, self.amax, self.na, false, &weak_abs_warned)
     }
 
     /// Executes the configured workflow and writes requested files to `config.outdir`.
@@ -1387,11 +1397,13 @@ impl PreparedModel {
             }
 
             let progress = self.progress("sizes", self.na);
+            let weak_abs_warned = AtomicBool::new(false);
             (0..self.na).into_par_iter().try_for_each(|ia| {
                 let asplit = self.amin * afact.powf(ia as f64 + 0.5);
                 let aminsplit = asplit * afsub.powi(-half);
                 let amaxsplit = asplit * afsub.powi(half);
-                let p = self.compute_range(aminsplit, amaxsplit, nsub, true)?;
+                let p =
+                    self.compute_range(aminsplit, amaxsplit, nsub, true, &weak_abs_warned)?;
                 if !p.is_ok && !self.config.quiet {
                     let keep_approx = matches!(
                         self.config.method,
@@ -1564,6 +1576,7 @@ impl PreparedModel {
         amax: f64,
         ns: usize,
         serial_wavelengths: bool,
+        weak_abs_warned: &AtomicBool,
     ) -> Result<Particle, KappaError> {
         let (r, nr) = self.build_size_grid(amin, amax, ns)?;
         let ns_actual = r.len();
@@ -1596,6 +1609,7 @@ impl PreparedModel {
             f: &f,
             wf: &wf,
             mu: &mu,
+            weak_abs_warned,
         };
 
         let nlam = self.wavelengths.len();
@@ -1672,11 +1686,11 @@ impl PreparedModel {
         kps: &KappaState,
         sizes: std::ops::Range<usize>,
     ) -> Result<GrainSums, KappaError> {
-        let qabsdqext_min = 1e-4;
         let wavelength = self.wavelengths[ilam];
         let wvno = 2.0 * PI / wavelength;
         let nang = self.config.n_angles;
         let nangf = nang as f64;
+        let mut clamped_dhs = false;
 
         let mut f11 = RVector::zeros(nang);
         let mut f12 = RVector::zeros(nang);
@@ -1793,8 +1807,8 @@ impl PreparedModel {
                         f44[j] += weight * mie_f44[j] * scat_mie;
                     }
                     let mut camie = ext_mie - scat_mie;
-                    if camie < ext_mie * qabsdqext_min {
-                        camie = ext_mie * qabsdqext_min;
+                    if camie < ext_mie * QABS_QEXT_MIN_MIE {
+                        camie = ext_mie * QABS_QEXT_MIN_MIE;
                         ext_mie = camie + scat_mie;
                     }
                     cext += weight * ext_mie;
@@ -1839,8 +1853,8 @@ impl PreparedModel {
                             f44[j] += weight * mie_f44[j] * scat_mie;
                         }
                         let mut camie = ext_mie - scat_mie;
-                        if camie < ext_mie * qabsdqext_min {
-                            camie = ext_mie * qabsdqext_min;
+                        if camie < ext_mie * QABS_QEXT_MIN_MIE {
+                            camie = ext_mie * QABS_QEXT_MIN_MIE;
                             ext_mie = camie + scat_mie;
                         }
                         cext += weight * ext_mie;
@@ -1942,10 +1956,18 @@ impl PreparedModel {
                             f34[j] += weight * mie_f34[j] * scat_mie;
                             f44[j] += weight * mie_f44[j] * scat_mie;
                         }
+                        let qmin = if spheres {
+                            QABS_QEXT_MIN_MIE
+                        } else {
+                            QABS_QEXT_MIN_DHS
+                        };
                         let mut camie = ext_mie - scat_mie;
-                        if camie < ext_mie * qabsdqext_min {
-                            camie = ext_mie * qabsdqext_min;
+                        if camie < ext_mie * qmin {
+                            camie = ext_mie * qmin;
                             ext_mie = camie + scat_mie;
+                            if !spheres {
+                                clamped_dhs = true;
+                            }
                         }
                         cext += weight * ext_mie;
                         csca += weight * scat_mie;
@@ -2058,6 +2080,15 @@ impl PreparedModel {
                     }
                 }
             }
+        }
+
+        if clamped_dhs
+            && !self.config.quiet
+            && !kps.weak_abs_warned.swap(true, AtomicOrdering::Relaxed)
+        {
+            eprintln!(
+                "Warning: absorption below 1e-4 of extinction clamped in DHS (use Mie for weakly absorbing compact spheres; further occurrences not reported)"
+            );
         }
 
         Ok(GrainSums {
@@ -2746,6 +2777,8 @@ struct KappaState<'a> {
     wf: &'a RVector,
     /// Forward-hemisphere angle cosines $\cos\theta_{j}$ for DHS.
     mu: &'a RVector,
+    /// Tracks whether the DHS weak-absorption floor warning has been printed.
+    weak_abs_warned: &'a AtomicBool,
 }
 
 /// Contributions of a range of grain sizes at one wavelength, before normalization.
@@ -3402,5 +3435,31 @@ mod tests {
         let mid = (2.0_f64 * 4.0).sqrt();
         let idx_mid = super::compute_sparse_indices(&grid, &[(mid, mid)]);
         assert!(idx_mid.contains(&1) && idx_mid.contains(&2));
+    }
+
+    #[test]
+    fn weak_absorption_preserved_in_mie_and_clamped_in_dhs() {
+        let mut cfg = KappaConfig {
+            size_distribution: SizeDistribution::Monodisperse { radius: 0.1 },
+            wavelengths: WavelengthGrid::Single { wavelength: 0.6 },
+            method: ScatteringMethod::mie(),
+            materials: vec![Material::constant(
+                1.4873,
+                4.7e-6,
+                2.65,
+                MaterialKind::Core,
+                1.0,
+            )],
+            quiet: true,
+            ..KappaConfig::default()
+        };
+        let p_mie = cfg.compute().unwrap();
+        assert_relative_eq!(p_mie.k_abs[0], 0.412_247_2, max_relative = 1e-4);
+        assert_relative_eq!(p_mie.k_sca[0], 6800.219, max_relative = 1e-4);
+        assert_relative_eq!(p_mie.g[0], 0.218_516, max_relative = 1e-4);
+
+        cfg.method = ScatteringMethod::dhs(0.8);
+        let p_dhs = cfg.compute().unwrap();
+        assert!(p_dhs.k_abs[0] / p_dhs.k_ext[0] >= 1e-4 - 1e-12);
     }
 }
