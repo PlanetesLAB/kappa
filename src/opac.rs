@@ -2677,10 +2677,10 @@ impl PreparedModel {
 /// matrix output from user-specified wavelength intervals `ranges`
 /// ($\mu\mathrm{m}$).
 ///
-/// Ranges narrower than a single logarithmic grid step are expanded slightly
-/// so at least one grid point is matched, and the immediate neighboring
-/// indices (`il - 1`, `il + 1`) of every matched wavelength are also included
-/// for smooth interpolation.
+/// Ranges narrower than the local grid step are expanded slightly so at least
+/// one grid point is matched, and the immediate neighboring indices (`il - 1`,
+/// `il + 1`) of every matched wavelength are also included for smooth
+/// interpolation.
 fn compute_sparse_indices(wavelengths: &RVector, ranges: &[(f64, f64)]) -> HashSet<usize> {
     let mut indices = HashSet::new();
     let nlam = wavelengths.len();
@@ -2694,11 +2694,19 @@ fn compute_sparse_indices(wavelengths: &RVector, ranges: &[(f64, f64)]) -> HashS
         .collect();
 
     if nlam >= 2 {
-        let f = wavelengths[nlam - 1] / wavelengths[nlam - 2];
         for (lo, hi) in &mut adjusted {
+            let mut f = 1.0_f64;
+            for il in 0..(nlam - 1) {
+                let l0 = wavelengths[il];
+                let l1 = wavelengths[il + 1];
+                if l0.max(l1) >= *lo && l0.min(l1) <= *hi {
+                    f = f.max(l1 / l0).max(l0 / l1);
+                }
+            }
             if *lo > 0.0 && *hi / *lo < f {
-                *lo /= f.sqrt() / 1.0001;
-                *hi *= f.sqrt() / 1.0001;
+                let pad = f.sqrt() * 1.0001;
+                *lo /= pad;
+                *hi *= pad;
             }
         }
     }
@@ -2991,6 +2999,7 @@ mod tests {
     use std::time::UNIX_EPOCH;
 
     use approx::assert_relative_eq;
+    use planetes_ext::types::RVector;
 
     use super::{
         AggregateStructure, KappaError, MaterialKind, ScatteringMethod, SizeDistribution,
@@ -3380,5 +3389,18 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&out);
+    }
+
+    #[test]
+    fn sparse_indices_cover_irregular_grids_and_midpoints() {
+        let grid = RVector::from_vec(vec![1.0, 2.0, 4.0, 4.01, 4.02]);
+        // Single target inside the coarse [2, 4] interval when the last step is tiny.
+        let idx = super::compute_sparse_indices(&grid, &[(2.2, 2.2)]);
+        assert!(idx.contains(&1) && idx.contains(&2));
+
+        // Exact geometric midpoint between 2.0 and 4.0 must match both endpoints.
+        let mid = (2.0_f64 * 4.0).sqrt();
+        let idx_mid = super::compute_sparse_indices(&grid, &[(mid, mid)]);
+        assert!(idx_mid.contains(&1) && idx_mid.contains(&2));
     }
 }
