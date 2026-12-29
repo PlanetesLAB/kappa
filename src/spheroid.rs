@@ -588,12 +588,20 @@ impl Surface {
         let mut rdy = vec![0.0; nmax];
         let mut cjm = vec![Complex64::new(0.0, 0.0); nmax];
         let mut cdjm = vec![Complex64::new(0.0, 0.0); nmax];
+        let mut z_buf = vec![Complex64::new(0.0, 0.0); nmax + nextra.max(nextram)];
 
         for (i, &r2_i) in r2.iter().enumerate() {
             let kr = wvno * r2_i.sqrt();
-            bessel_j(Complex64::new(kr, 0.0), nmax, nextra, &mut cj, &mut cdj);
+            bessel_j(
+                Complex64::new(kr, 0.0),
+                nmax,
+                nextra,
+                &mut z_buf,
+                &mut cj,
+                &mut cdj,
+            );
             bessel_y(kr, nmax, &mut ry, &mut rdy);
-            bessel_j(mref * kr, nmax, nextram, &mut cjm, &mut cdjm);
+            bessel_j(mref * kr, nmax, nextram, &mut z_buf, &mut cjm, &mut cdjm);
             for n in 0..nmax {
                 let idx = n * ngauss + i;
                 j[idx] = cj[n].re;
@@ -804,19 +812,27 @@ fn tmatrix_one_m(s: &Surface, m: usize) -> Option<Vec<Complex64>> {
     let mut wr2 = vec![0.0; ngauss];
     let mut ds = vec![0.0; ngauss];
     let mut dss = vec![0.0; ngauss];
-    let mut kr1 = vec![0.0; ngauss];
-    let mut mkr1 = vec![Complex64::new(0.0, 0.0); ngauss];
+    let mut wr2_dr_kr1 = vec![0.0; ngauss];
+    let mut wr2_dr_mkr1 = vec![Complex64::new(0.0, 0.0); ngauss];
+    let mut ds_dr_kr1 = vec![0.0; ngauss];
+    let mut ds_dr_mkr1 = vec![Complex64::new(0.0, 0.0); ngauss];
     for i in 0..ngauss {
         let sin2 = 1.0 - s.x[i] * s.x[i];
-        wr2[i] = s.w[i] * s.r2[i];
-        ds[i] = wr2[i] * mf / sin2.sqrt();
+        let w2 = s.w[i] * s.r2[i];
+        let dsi = w2 * mf / sin2.sqrt();
+        let kr1 = 1.0 / (s.wvno * s.r2[i].sqrt());
+        let mkr1 = kr1 / s.mref;
+        wr2[i] = w2;
+        ds[i] = dsi;
         dss[i] = mf * mf / sin2;
-        kr1[i] = 1.0 / (s.wvno * s.r2[i].sqrt());
-        mkr1[i] = kr1[i] / s.mref;
+        wr2_dr_kr1[i] = w2 * s.dr[i] * kr1;
+        wr2_dr_mkr1[i] = mkr1 * (w2 * s.dr[i]);
+        ds_dr_kr1[i] = dsi * s.dr[i] * kr1;
+        ds_dr_mkr1[i] = mkr1 * (dsi * s.dr[i]);
     }
 
-    // Build Q^T and (-RgQ)^T directly so solve_right_linear solves Q^T T^T = (-RgQ)^T
-    // with contiguous row operations.
+    // Build Q^T and (-RgQ)^T directly so solve_transposed_system solves
+    // Q^T T^T = (-RgQ)^T with contiguous row operations.
     let mut q_t = vec![Complex64::new(0.0, 0.0); size * size];
     let mut neg_rgq_t = vec![Complex64::new(0.0, 0.0); size * size];
 
@@ -841,53 +857,52 @@ fn tmatrix_one_m(s: &Surface, m: usize) -> Option<Vec<Complex64>> {
             let dj_n1 = &s.dj[(n1 - 1) * ngauss..n1 * ngauss];
             let dy_n1 = &s.dy[(n1 - 1) * ngauss..n1 * ngauss];
 
-            let mut a11_q = Complex64::new(0.0, 0.0);
-            let mut a12_q = Complex64::new(0.0, 0.0);
-            let mut a21_q = Complex64::new(0.0, 0.0);
-            let mut a22_q = Complex64::new(0.0, 0.0);
             let mut a11_r = Complex64::new(0.0, 0.0);
             let mut a12_r = Complex64::new(0.0, 0.0);
             let mut a21_r = Complex64::new(0.0, 0.0);
             let mut a22_r = Complex64::new(0.0, 0.0);
+            let mut a11_y = Complex64::new(0.0, 0.0);
+            let mut a12_y = Complex64::new(0.0, 0.0);
+            let mut a21_y = Complex64::new(0.0, 0.0);
+            let mut a22_y = Complex64::new(0.0, 0.0);
 
+            // Since h_n = j_n + i y_n, the Q and RgQ integrals share the real j_n
+            // contribution: A_Q = A_RgQ + i A_y.
             if (n1 + n2).is_multiple_of(2) {
                 for i in 0..ngauss {
                     let f1 = wr2[i] * (d1_n1[i] * d1_n2[i] * dss[i] + d2_n1[i] * d2_n2[i]);
-                    let f2 = wr2[i] * s.dr[i];
-                    let f_q = Complex64::new(j_n1[i], y_n1[i]);
-                    let df_q = Complex64::new(dj_n1[i], dy_n1[i]);
-                    let f_r = j_n1[i];
-                    let df_r = dj_n1[i];
                     let jm2 = jm_n2[i];
                     let djm2 = djm_n2[i];
-                    let t12 = f2 * an1 * d1_n1[i] * d2_n2[i] * kr1[i] * jm2;
-                    let t21 = f2 * an2 * d2_n1[i] * d1_n2[i] * mkr1[i] * jm2;
+                    let c12_df = jm2 * f1;
+                    let c12_f = jm2 * (wr2_dr_kr1[i] * an1 * d1_n1[i] * d2_n2[i]);
+                    let c21_f = djm2 * f1 + wr2_dr_mkr1[i] * (an2 * d2_n1[i] * d1_n2[i]) * jm2;
 
-                    a12_q += f1 * jm2 * df_q + t12 * f_q;
-                    a21_q += f1 * djm2 * f_q + t21 * f_q;
-                    a12_r += f1 * jm2 * df_r + t12 * f_r;
-                    a21_r += f1 * djm2 * f_r + t21 * f_r;
+                    a12_r += c12_df * dj_n1[i] + c12_f * j_n1[i];
+                    a12_y += c12_df * dy_n1[i] + c12_f * y_n1[i];
+                    a21_r += c21_f * j_n1[i];
+                    a21_y += c21_f * y_n1[i];
                 }
             } else if m > 0 {
                 for i in 0..ngauss {
                     let a11 = d1_n1[i] * d1_n2[i];
                     let e1 = ds[i] * (d1_n1[i] * d2_n2[i] + d2_n1[i] * d1_n2[i]);
-                    let e2 = ds[i] * s.dr[i] * a11;
-                    let f_q = Complex64::new(j_n1[i], y_n1[i]);
-                    let df_q = Complex64::new(dj_n1[i], dy_n1[i]);
-                    let f_r = j_n1[i];
-                    let df_r = dj_n1[i];
                     let jm2 = jm_n2[i];
                     let djm2 = djm_n2[i];
-                    let c1 = e2 * an1 * kr1[i] * djm2;
-                    let c2 = e2 * an2 * mkr1[i] * jm2;
+                    let c11_f = jm2 * e1;
+                    let c22_df = djm2 * e1 + ds_dr_mkr1[i] * (an2 * a11) * jm2;
+                    let c22_f = djm2 * (ds_dr_kr1[i] * an1 * a11);
 
-                    a11_q += e1 * jm2 * f_q;
-                    a22_q += e1 * djm2 * df_q + c1 * f_q + c2 * df_q;
-                    a11_r += e1 * jm2 * f_r;
-                    a22_r += e1 * djm2 * df_r + c1 * f_r + c2 * df_r;
+                    a11_r += c11_f * j_n1[i];
+                    a11_y += c11_f * y_n1[i];
+                    a22_r += c22_df * dj_n1[i] + c22_f * j_n1[i];
+                    a22_y += c22_df * dy_n1[i] + c22_f * y_n1[i];
                 }
             }
+
+            let a11_q = a11_r + ci * a11_y;
+            let a12_q = a12_r + ci * a12_y;
+            let a21_q = a21_r + ci * a21_y;
+            let a22_q = a22_r + ci * a22_y;
 
             let scale = norm[n1 - 1] * norm[n2 - 1];
             let (j11_q, j12_q, j21_q, j22_q) = (
@@ -939,36 +954,37 @@ fn tmatrix_one_m(s: &Surface, m: usize) -> Option<Vec<Complex64>> {
 fn solve_transposed_system(n: usize, a: &mut [Complex64], b: &mut [Complex64]) -> bool {
     for k in 0..n {
         let mut jp = k;
-        let mut max_abs = a[k * n + k].abs();
+        let mut max_norm2 = a[k * n + k].norm_sqr();
         for row in (k + 1)..n {
-            let val = a[row * n + k].abs();
-            if val > max_abs {
-                max_abs = val;
+            let val = a[row * n + k].norm_sqr();
+            if val > max_norm2 {
+                max_norm2 = val;
                 jp = row;
             }
         }
-        if !max_abs.is_finite() || max_abs == 0.0 {
+        if !max_norm2.is_finite() || max_norm2 == 0.0 {
             return false;
         }
         if jp != k {
-            for col in k..n {
-                a.swap(k * n + col, jp * n + col);
-            }
-            for col in 0..n {
-                b.swap(k * n + col, jp * n + col);
-            }
+            let (a_lo, a_hi) = a.split_at_mut(jp * n);
+            a_lo[k * n + k..(k + 1) * n].swap_with_slice(&mut a_hi[k..n]);
+            let (b_lo, b_hi) = b.split_at_mut(jp * n);
+            b_lo[k * n..(k + 1) * n].swap_with_slice(&mut b_hi[..n]);
         }
 
         let inv_diag = 1.0 / a[k * n + k];
-        for j in (k + 1)..n {
-            let fac = a[j * n + k] * inv_diag;
-            for col in (k + 1)..n {
-                let ak = a[k * n + col];
-                a[j * n + col] -= fac * ak;
+        let (a_top, a_bot) = a.split_at_mut((k + 1) * n);
+        let a_k = &a_top[k * n + k + 1..(k + 1) * n];
+        let (b_top, b_bot) = b.split_at_mut((k + 1) * n);
+        let b_k = &b_top[k * n..(k + 1) * n];
+
+        for (a_row, b_row) in a_bot.chunks_exact_mut(n).zip(b_bot.chunks_exact_mut(n)) {
+            let fac = a_row[k] * inv_diag;
+            for (aj, &ak) in a_row[k + 1..].iter_mut().zip(a_k) {
+                *aj -= fac * ak;
             }
-            for col in 0..n {
-                let bk = b[k * n + col];
-                b[j * n + col] -= fac * bk;
+            for (bj, &bk) in b_row.iter_mut().zip(b_k) {
+                *bj -= fac * bk;
             }
         }
     }
@@ -979,15 +995,16 @@ fn solve_transposed_system(n: usize, a: &mut [Complex64], b: &mut [Complex64]) -
             return false;
         }
         let inv_diag = 1.0 / diag;
-        for j in (k + 1)..n {
-            let akj = a[k * n + j];
-            for col in 0..n {
-                let bj = b[j * n + col];
-                b[k * n + col] -= akj * bj;
+        let a_k = &a[k * n..(k + 1) * n];
+        let (b_top, b_bot) = b.split_at_mut((k + 1) * n);
+        let b_k = &mut b_top[k * n..(k + 1) * n];
+        for (&akj, b_row) in a_k[k + 1..].iter().zip(b_bot.chunks_exact(n)) {
+            for (bk, &bj) in b_k.iter_mut().zip(b_row) {
+                *bk -= akj * bj;
             }
         }
-        for col in 0..n {
-            b[k * n + col] *= inv_diag;
+        for bk in b_k.iter_mut() {
+            *bk *= inv_diag;
         }
     }
     true
@@ -1021,33 +1038,76 @@ fn tmatrix_scattering_matrix(
         }
     }
 
-    // dth[(j * width + (mu + nmax)) * nmax + (n - 1)] = d^n_{mu, -1}(theta_j)
+    // Precompute ct[((ipq * nmax + (n - 1)) * width + (m + nmax)) * nmax + (nn - 1)]
+    // = c_fac[n, nn] * T^{pq}_{m, n, nn} once outside the theta_0 quadrature loop.
+    let mut ct = vec![Complex64::new(0.0, 0.0); 2 * nmax * width * nmax];
+    for ipq in 0..2 {
+        let pf = p_hel[ipq] as f64;
+        let qf = q_hel[ipq] as f64;
+        let pq = pf * qf;
+        for n in 1..=nmax {
+            let ni = n as isize;
+            for m in -ni..=ni {
+                let m_abs = m.unsigned_abs();
+                let nn_start = m_abs.max(1);
+                let base = ((ipq * nmax + (n - 1)) * width + (m + nmax as isize) as usize) * nmax;
+                for nn in nn_start..=nmax {
+                    let tpq = if m >= 0 {
+                        t.get(0, m_abs, n, nn)
+                            - pf * t.get(2, m_abs, n, nn)
+                            - qf * t.get(1, m_abs, n, nn)
+                            + pq * t.get(3, m_abs, n, nn)
+                    } else {
+                        t.get(0, m_abs, n, nn)
+                            + pf * t.get(2, m_abs, n, nn)
+                            + qf * t.get(1, m_abs, n, nn)
+                            + pq * t.get(3, m_abs, n, nn)
+                    };
+                    ct[base + (nn - 1)] = c_fac[(n - 1) * nmax + (nn - 1)] * tpq;
+                }
+            }
+        }
+    }
+
+    // dth[(j * width + (mu + nmax)) * nmax + (n - 1)] = d^n_{mu, -1}(theta_j).
+    // Mirror theta_{N-1-j} = pi - theta_j via d^n_{mu,-1}(pi - theta) = (-1)^(n-1) d^n_{-mu,-1}(theta).
     let mut d_buf = vec![0.0; nmax + 1];
     let mut dth = vec![0.0; n_angles * width * nmax];
     let nf = n_angles as f64;
-    for j in 0..n_angles {
+    let n_half = n_angles.div_ceil(2);
+    for j in 0..n_half {
         let cos_t = ((j as f64 + 0.5) / nf * PI).cos();
+        let back = n_angles - 1 - j;
         for mu in -(nmax as isize)..=(nmax as isize) {
             wigner_d(mu, -1, nmax, cos_t, &mut d_buf);
-            let base = (j * width + (mu + nmax as isize) as usize) * nmax;
-            dth[base..base + nmax].copy_from_slice(&d_buf[1..=nmax]);
+            let fwd_base = (j * width + (mu + nmax as isize) as usize) * nmax;
+            dth[fwd_base..fwd_base + nmax].copy_from_slice(&d_buf[1..=nmax]);
+            if back != j {
+                let bwd_base = (back * width + (-mu + nmax as isize) as usize) * nmax;
+                for n in 0..nmax {
+                    dth[bwd_base + n] = if n % 2 == 0 {
+                        d_buf[n + 1]
+                    } else {
+                        -d_buf[n + 1]
+                    };
+                }
+            }
         }
     }
 
     let ng = 2 * nmax + 2;
     let (xg, wg) = gauss_legendre(-1.0, 1.0, ng);
 
-    // d0[((m + nmax) * width + (mu + nmax)) * nmax + (n - 1)] = d^n_{m, mu}(theta_0)
-    let mut d0 = vec![0.0; width * width * nmax];
+    // Two cache-friendly views of d^n_{m, mu}(theta_0) per quadrature point:
+    // - d0_q[(q_idx * width + (m + nmax)) * nmax + (nn - 1)] for mu = -1 (q_idx=0) and +1 (q_idx=1)
+    // - d0_n[((n - 1) * width + (mu + nmax)) * width + (m + nmax)] contiguous in m
+    let mut d0_q = vec![0.0; 2 * width * nmax];
+    let mut d0_n = vec![0.0; nmax * width * width];
     let mut sm = vec![Complex64::new(0.0, 0.0); width];
     // e[(ipq * width + (mu + nmax)) * nmax + (n - 1)] = E^{pq}_{n, mu}(theta_0)
     let mut e_arr = vec![Complex64::new(0.0, 0.0); 2 * width * nmax];
     let mut w_arr = vec![Complex64::new(0.0, 0.0); 4 * w_len];
     let mut gg = vec![Complex64::new(0.0, 0.0); n_angles * 16];
-
-    let d0_idx = |m: isize, mu: isize, n: usize| -> usize {
-        (((m + nmax as isize) as usize) * width + ((mu + nmax as isize) as usize)) * nmax + (n - 1)
-    };
 
     for ig in 0..(ng / 2) {
         let cos_t0 = xg[ig];
@@ -1057,57 +1117,59 @@ fn tmatrix_scattering_matrix(
             for mu in -m..=m {
                 wigner_d(m, mu, nmax, cos_t0, &mut d_buf);
                 let sgn = if (m - mu) % 2 == 0 { 1.0 } else { -1.0 };
-                let b_mm = d0_idx(m, mu, 1);
-                let b_um = d0_idx(mu, m, 1);
-                let b_num = d0_idx(-mu, -m, 1);
-                let b_nmm = d0_idx(-m, -mu, 1);
-                for n in 0..nmax {
-                    let v = d_buf[n + 1];
-                    d0[b_mm + n] = v;
-                    d0[b_um + n] = sgn * v;
-                    d0[b_num + n] = v;
-                    d0[b_nmm + n] = sgn * v;
+                let entries = [(m, mu, 1.0), (mu, m, sgn), (-mu, -m, 1.0), (-m, -mu, sgn)];
+                for (em, emu, factor) in entries {
+                    let im = (em + nmax as isize) as usize;
+                    let imu = (emu + nmax as isize) as usize;
+                    if emu == -1 || emu == 1 {
+                        let q_idx = usize::from(emu == 1);
+                        let q_base = (q_idx * width + im) * nmax;
+                        for n in 0..nmax {
+                            d0_q[q_base + n] = factor * d_buf[n + 1];
+                        }
+                    }
+                    let mut n_off = imu * width + im;
+                    let stride = width * width;
+                    for n in 0..nmax {
+                        d0_n[n_off] = factor * d_buf[n + 1];
+                        n_off += stride;
+                    }
                 }
             }
         }
 
         // Only ipq = 0, 1 (p = +1) are needed; p = -1 follows by flipping M.
-        for ipq in 0..2 {
-            let pf = p_hel[ipq] as f64;
-            let qf = q_hel[ipq] as f64;
-            let pq = pf * qf;
-            let neg_q = -q_hel[ipq];
-
+        for (ipq, &q_val) in q_hel[..2].iter().enumerate() {
+            let q_idx = usize::from(-q_val == 1);
             for n in 1..=nmax {
                 let ni = n as isize;
+                let m_lo = (nmax as isize - ni) as usize;
+                let m_hi = (nmax as isize + ni) as usize;
                 for m in -ni..=ni {
-                    let m_abs = m.unsigned_abs();
-                    let nn_start = m_abs.max(1);
+                    let im = (m + nmax as isize) as usize;
+                    let nn_lo = m.unsigned_abs().max(1) - 1;
+                    let ct_base = ((ipq * nmax + (n - 1)) * width + im) * nmax;
+                    let dq_base = (q_idx * width + im) * nmax;
                     let mut sum = Complex64::new(0.0, 0.0);
-                    let d0_m_nq = d0_idx(m, neg_q, 1);
-                    for nn in nn_start..=nmax {
-                        let tpq = if m >= 0 {
-                            t.get(0, m_abs, n, nn)
-                                - pf * t.get(2, m_abs, n, nn)
-                                - qf * t.get(1, m_abs, n, nn)
-                                + pq * t.get(3, m_abs, n, nn)
-                        } else {
-                            t.get(0, m_abs, n, nn)
-                                + pf * t.get(2, m_abs, n, nn)
-                                + qf * t.get(1, m_abs, n, nn)
-                                + pq * t.get(3, m_abs, n, nn)
-                        };
-                        sum += c_fac[(n - 1) * nmax + (nn - 1)] * tpq * d0[d0_m_nq + (nn - 1)];
+                    for (&c_val, &d_val) in ct[ct_base + nn_lo..ct_base + nmax]
+                        .iter()
+                        .zip(&d0_q[dq_base + nn_lo..dq_base + nmax])
+                    {
+                        sum += c_val * d_val;
                     }
-                    sm[(m + nmax as isize) as usize] = sum;
+                    sm[im] = sum;
                 }
 
-                for mu in -ni..=ni {
+                let sm_slice = &sm[m_lo..=m_hi];
+                let d0_n_base = (n - 1) * width * width;
+                for imu in m_lo..=m_hi {
+                    let d_row =
+                        &d0_n[d0_n_base + imu * width + m_lo..=d0_n_base + imu * width + m_hi];
                     let mut acc = Complex64::new(0.0, 0.0);
-                    for m in -ni..=ni {
-                        acc += d0[d0_idx(m, mu, n)] * sm[(m + nmax as isize) as usize];
+                    for (&d_val, &s_val) in d_row.iter().zip(sm_slice) {
+                        acc += s_val * d_val;
                     }
-                    let e_idx = (ipq * width + (mu + nmax as isize) as usize) * nmax + (n - 1);
+                    let e_idx = (ipq * width + imu) * nmax + (n - 1);
                     e_arr[e_idx] = acc;
                 }
             }
@@ -1115,15 +1177,18 @@ fn tmatrix_scattering_matrix(
 
         for j in 0..n_angles {
             w_arr.fill(Complex64::new(0.0, 0.0));
-            for ipq in 0..2 {
-                let q_shift = q_hel[ipq];
+            for (ipq, &q_shift) in q_hel[..2].iter().enumerate() {
                 for mu in -(nmax as isize)..=(nmax as isize) {
-                    let n_start = mu.unsigned_abs().max(1);
-                    let dth_base = (j * width + (mu + nmax as isize) as usize) * nmax;
-                    let e_base = (ipq * width + (mu + nmax as isize) as usize) * nmax;
+                    let n_start = mu.unsigned_abs().max(1) - 1;
+                    let imu = (mu + nmax as isize) as usize;
+                    let dth_base = (j * width + imu) * nmax;
+                    let e_base = (ipq * width + imu) * nmax;
                     let mut acc = Complex64::new(0.0, 0.0);
-                    for n in (n_start - 1)..nmax {
-                        acc += dth[dth_base + n] * e_arr[e_base + n];
+                    for (&d_val, &e_val) in dth[dth_base + n_start..dth_base + nmax]
+                        .iter()
+                        .zip(&e_arr[e_base + n_start..e_base + nmax])
+                    {
+                        acc += e_val * d_val;
                     }
                     let m_slot = (mu + q_shift + w_off) as usize;
                     w_arr[ipq * w_len + m_slot] = acc;
@@ -1141,8 +1206,8 @@ fn tmatrix_scattering_matrix(
                 for ipq in 0..=jpq {
                     let wi = &w_arr[ipq * w_len..(ipq + 1) * w_len];
                     let mut dot = Complex64::new(0.0, 0.0);
-                    for k in 0..w_len {
-                        dot += wi[k] * wj[k].conj();
+                    for (&a_w, &b_w) in wi.iter().zip(wj) {
+                        dot += a_w * b_w.conj();
                     }
                     gg[gg_base + ipq * 4 + jpq] += weight * dot;
                 }
@@ -1324,9 +1389,15 @@ fn wigner_d0m(x: f64, nmax: usize, m: usize, dv1: &mut [f64], dv2: &mut [f64]) {
 /// Spherical Bessel functions $j_{n}(x)$ and $[x j_{n}(x)]' / x$ for
 /// $n = 1, \dots, n_{\max}$ and complex argument $x$, via stable downward
 /// ratio recurrence starting `nextra` orders above `nmax`.
-fn bessel_j(x: Complex64, nmax: usize, nextra: usize, j: &mut [Complex64], dj: &mut [Complex64]) {
+fn bessel_j(
+    x: Complex64,
+    nmax: usize,
+    nextra: usize,
+    z: &mut [Complex64],
+    j: &mut [Complex64],
+    dj: &mut [Complex64],
+) {
     let l = nmax + nextra;
-    let mut z = vec![Complex64::new(0.0, 0.0); l];
     let x1 = 1.0 / x;
     z[l - 1] = x / (2 * l + 1) as f64;
     for n in (1..l).rev() {
