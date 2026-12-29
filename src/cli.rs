@@ -215,7 +215,7 @@ pub struct Cli {
     )]
     pub lmax: f64,
 
-    /// Number of logarithmically spaced wavelength points.
+    /// Number of logarithmically spaced wavelength points (0 for automatic adaptive grid).
     #[arg(
         long,
         default_value_t = 300,
@@ -469,6 +469,11 @@ impl Cli {
             }
         } else if let Some(wavelength) = self.lam {
             WavelengthGrid::Single { wavelength }
+        } else if self.nlam == 0 {
+            WavelengthGrid::Auto {
+                min: self.lmin,
+                max: self.lmax,
+            }
         } else {
             WavelengthGrid::LogSpaced {
                 min: self.lmin,
@@ -812,5 +817,16 @@ mod tests {
 
         let sub = Cli::try_parse_from(["kappa", "materials", "pyr"]).unwrap();
         assert!(matches!(sub.into_action().unwrap(), CliAction::Done));
+
+        let auto = Cli::try_parse_from(["kappa", "--lmin", "1.0", "--lmax", "15.3", "--nlam", "0"])
+            .unwrap();
+        let cfg_auto = auto.into_config().unwrap();
+        assert_eq!(
+            cfg_auto.wavelengths,
+            WavelengthGrid::Auto {
+                min: 1.0,
+                max: 15.3
+            }
+        );
     }
 }

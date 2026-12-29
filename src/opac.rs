@@ -486,6 +486,16 @@ pub enum WavelengthGrid {
         /// Non-empty list of positive wavelengths ($\mu\mathrm{m}$).
         wavelengths: Vec<f64>,
     },
+    /// Automatic adaptive wavelength grid over `[min, max]` ($\mu\mathrm{m}$),
+    /// selected from a fine grid so that log-linear interpolation of the
+    /// blended refractive index $n$ and small-grain absorption and scattering
+    /// stays within $5\%$ (with a maximum step of $0.12$ in $\ln\lambda$).
+    Auto {
+        /// Minimum wavelength $\lambda_{\min} > 0$ ($\mu\mathrm{m}$).
+        min: f64,
+        /// Maximum wavelength $\lambda_{\max} > 0$ ($\mu\mathrm{m}$).
+        max: f64,
+    },
 }
 
 impl Default for WavelengthGrid {
@@ -954,14 +964,19 @@ impl PreparedModel {
         let (amin, amax, na) = config.size_distribution.bounds_and_count();
 
         // Wavelength grid construction
-        let (wavelengths, lmin, lmax) = match &config.wavelengths {
+        let (mut wavelengths, lmin, lmax, auto_grid) = match &config.wavelengths {
             WavelengthGrid::Single { wavelength } => {
                 if *wavelength <= 0.0 || !wavelength.is_finite() {
                     return Err(KappaError::InvalidConfig(
                         "wavelength must be finite and positive".into(),
                     ));
                 }
-                (RVector::from_elem(1, *wavelength), *wavelength, *wavelength)
+                (
+                    RVector::from_elem(1, *wavelength),
+                    *wavelength,
+                    *wavelength,
+                    false,
+                )
             }
             WavelengthGrid::LogSpaced { min, max, count } => {
                 if *min <= 0.0 || *max <= 0.0 || !min.is_finite() || !max.is_finite() {
@@ -987,7 +1002,7 @@ impl PreparedModel {
                     g[*count - 1] = hi;
                     g
                 };
-                (grid, lo, hi)
+                (grid, lo, hi, false)
             }
             WavelengthGrid::Tabulated { wavelengths } => {
                 if wavelengths.is_empty() || wavelengths.iter().any(|&l| l <= 0.0 || !l.is_finite())
@@ -998,7 +1013,29 @@ impl PreparedModel {
                 }
                 let lo = wavelengths.iter().copied().reduce(f64::min).unwrap_or(0.0);
                 let hi = wavelengths.iter().copied().reduce(f64::max).unwrap_or(0.0);
-                (RVector::from_vec(wavelengths.clone()), lo, hi)
+                (RVector::from_vec(wavelengths.clone()), lo, hi, false)
+            }
+            WavelengthGrid::Auto { min, max } => {
+                if *min <= 0.0 || *max <= 0.0 || !min.is_finite() || !max.is_finite() {
+                    return Err(KappaError::InvalidConfig(
+                        "wavelength bounds must be finite and positive".into(),
+                    ));
+                }
+                let (lo, hi) = if min <= max {
+                    (*min, *max)
+                } else {
+                    (*max, *min)
+                };
+                if (hi - lo).abs() < f64::EPSILON {
+                    (RVector::from_elem(1, lo), lo, hi, false)
+                } else {
+                    // Start from a fine grid (~0.1% steps) and thin after blending.
+                    let n_fine = (((hi / lo).ln() / 1e-3).round() as usize).clamp(1000, 20_000) + 1;
+                    let mut g = RVector::logspace(10.0, lo.log10(), hi.log10(), n_fine);
+                    g[0] = lo;
+                    g[n_fine - 1] = hi;
+                    (g, lo, hi, true)
+                }
             }
         };
         let nlam = wavelengths.len();
@@ -1301,6 +1338,21 @@ impl PreparedModel {
 
             n_blend[il] = m_eff.re;
             k_blend[il] = m_eff.im;
+        }
+
+        if auto_grid {
+            let keep = select_auto_wavelengths(&wavelengths, &n_blend, &k_blend, config.quiet);
+            let mut lam_kept = Vec::with_capacity(keep.len());
+            let mut n_kept = Vec::with_capacity(keep.len());
+            let mut k_kept = Vec::with_capacity(keep.len());
+            for il in keep {
+                lam_kept.push(wavelengths[il]);
+                n_kept.push(n_blend[il]);
+                k_kept.push(k_blend[il]);
+            }
+            wavelengths = RVector::from_vec(lam_kept);
+            n_blend = RVector::from_vec(n_kept);
+            k_blend = RVector::from_vec(k_kept);
         }
 
         // Sparse wavelength indices
@@ -2722,6 +2774,100 @@ impl PreparedModel {
     }
 }
 
+/// Selects an adaptive subset of wavelength indices from a fine grid so that
+/// log-linear interpolation of $n$, small-grain absorption
+/// $\operatorname{Im}(\alpha)/\lambda$, and small-grain scattering
+/// $|\alpha|^{2}$ matches the fine grid within $5\%$, with a maximum step of
+/// $0.12$ in $\ln\lambda$.
+///
+/// If more than $1000$ points are required (for example, due to noisy optical
+/// constants), the tolerance is relaxed by factors of $1.5$ until at most
+/// $1000$ points are selected.
+fn select_auto_wavelengths(
+    wavelengths: &RVector,
+    n_blend: &RVector,
+    k_blend: &RVector,
+    quiet: bool,
+) -> Vec<usize> {
+    const STEP_MAX: f64 = 0.12;
+    const N_MAX: usize = 1000;
+
+    let nlam = wavelengths.len();
+    let mut x = Vec::with_capacity(nlam);
+    let mut y0 = Vec::with_capacity(nlam);
+    let mut y1 = Vec::with_capacity(nlam);
+    let mut y2 = Vec::with_capacity(nlam);
+
+    for il in 0..nlam {
+        let lam = wavelengths[il];
+        let m = Complex64::new(n_blend[il], k_blend[il]);
+        let m2 = m * m;
+        let alpha = (m2 - 1.0) / (m2 + 2.0);
+        x.push(lam.ln());
+        y0.push(n_blend[il].max(1e-30).ln());
+        y1.push((alpha.im.max(1e-30) / lam).ln());
+        y2.push(alpha.norm_sqr().max(1e-30).ln());
+    }
+    let ys = [&y0, &y1, &y2];
+
+    let mut tol = 0.05_f64;
+    let mut keep = vec![false; nlam];
+    loop {
+        keep.fill(false);
+        keep[0] = true;
+        keep[nlam - 1] = true;
+        let log_tol = (1.0 + tol).ln();
+        let mut done = false;
+
+        while !done {
+            done = true;
+            let mut i1 = 0;
+            for i2 in 1..nlam {
+                if !keep[i2] {
+                    continue;
+                }
+                let dx = x[i2] - x[i1];
+                let mut errmax = 0.0;
+                let mut iworst = i1;
+                for il in (i1 + 1)..i2 {
+                    let w = (x[il] - x[i1]) / dx;
+                    for y in ys {
+                        let err = (y[il] - (1.0 - w) * y[i1] - w * y[i2]).abs();
+                        if err > errmax {
+                            errmax = err;
+                            iworst = il;
+                        }
+                    }
+                }
+                if errmax > log_tol {
+                    keep[iworst] = true;
+                    done = false;
+                } else if dx > STEP_MAX && i2 - i1 > 1 {
+                    keep[usize::midpoint(i1, i2)] = true;
+                    done = false;
+                }
+                i1 = i2;
+            }
+        }
+
+        if keep.iter().filter(|&&k| k).count() <= N_MAX {
+            break;
+        }
+        tol *= 1.5;
+    }
+
+    if tol > 0.051 && !quiet {
+        eprintln!(
+            "Warning: automatic wavelength grid tolerance increased to {tol:.2} due to fine structure or noise"
+        );
+    }
+
+    keep.iter()
+        .enumerate()
+        .filter_map(|(il, &k)| k.then_some(il))
+        .collect()
+}
+
 /// Returns `(last_lambda, slope_n, slope_k)` when long-wavelength log-log
 /// extrapolation extends more than 10% beyond the data with an extreme
 /// power-law slope ($|\mathrm{slope}_n| > 1$, $\mathrm{slope}_k > 1$, or
@@ -3522,5 +3668,37 @@ mod tests {
         assert!(super::extreme_extrapolation_slopes(&l0, &[1.0, 20.0], &k_ok, 100.0).is_some());
         assert!(super::extreme_extrapolation_slopes(&l0, &n_ok, &[1e-3, 1e-1], 100.0).is_some());
         assert!(super::extreme_extrapolation_slopes(&l0, &n_ok, &[1e-1, 1e-7], 100.0).is_some());
+    }
+
+    #[test]
+    fn auto_wavelength_grid_adapts_to_features_and_bounds() {
+        let cfg = KappaConfig {
+            materials: vec![
+                Material::builtin("pyr", MaterialKind::Core, 0.7),
+                Material::builtin("c", MaterialKind::Core, 0.1),
+                Material::builtin("h2o-w", MaterialKind::Mantle, 0.2),
+            ],
+            core_porosity: 0.25,
+            mantle_porosity: 0.25,
+            wavelengths: WavelengthGrid::Auto {
+                min: 0.05,
+                max: 1e4,
+            },
+            quiet: true,
+            ..KappaConfig::default()
+        };
+        let prepared = cfg.prepare().unwrap();
+        let lam = prepared.wavelengths();
+        assert!(lam.len() > 100 && lam.len() <= 1000);
+        assert_relative_eq!(lam[0], 0.05, max_relative = 1e-12);
+        assert_relative_eq!(lam[lam.len() - 1], 1e4, max_relative = 1e-12);
+        assert!(lam.windows(2).into_iter().all(|w| w[1] > w[0]));
+
+        // Equal bounds collapse to a single wavelength.
+        let mut single = cfg;
+        single.wavelengths = WavelengthGrid::Auto { min: 5.0, max: 5.0 };
+        let prepared_single = single.prepare().unwrap();
+        assert_eq!(prepared_single.wavelengths().len(), 1);
+        assert_relative_eq!(prepared_single.wavelengths()[0], 5.0, max_relative = 1e-12);
     }
 }
