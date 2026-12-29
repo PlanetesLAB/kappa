@@ -181,4 +181,5 @@ pub mod geofractal;
 pub mod io;
 pub mod mie;
 pub mod opac;
+pub mod spheroid;
 pub mod utils;
