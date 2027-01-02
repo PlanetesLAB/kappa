@@ -7,4 +7,5 @@
 mod cli;
 mod components;
 mod io;
+mod opac;
 mod utils;
